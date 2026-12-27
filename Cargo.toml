@@ -1,0 +1,30 @@
+[package]
+name = "indexed-tar"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+repository = "https://github.com/dentiny/indexed-tar"
+description = "Index TAR archives in DuckDB and read entries by range with Apache OpenDAL"
+
+[features]
+default = []
+bundled = ["duckdb-session-wrapper/bundled"]
+s3 = ["opendal/default", "opendal/services-s3"]
+
+[dependencies]
+bytes = "1"
+duckdb-session-wrapper = { version = "0.2.2", features = ["appender-arrow"] }
+futures = "0.3"
+opendal = { version = "0.60", default-features = false, features = ["executors-tokio", "services-fs"] }
+tar = { version = "0.4", default-features = false }
+thiserror = "2"
+tokio = { version = "1", features = ["rt"] }
+tracing = "0.1"
+
+[dev-dependencies]
+opendal = { version = "0.60", default-features = false, features = ["services-memory"] }
+tempfile = "3"
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+
+[lints.rust]
+unsafe_code = "forbid"
