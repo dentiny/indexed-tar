@@ -48,7 +48,7 @@ tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 
 ```rust
 use duckdb_session_wrapper::ManagedConnection;
-use indexed_tar::{import::TarImporter, read::{TarIndex, TarReader}};
+use indexed_tar::{import::{ImportMode, TarImporter}, read::TarReader};
 use opendal::{Operator, services::Fs};
 
 #[tokio::main]
@@ -56,11 +56,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let root = std::fs::canonicalize("testdata")?;
     let op = Operator::new(Fs::default().root(root.to_str().ok_or("non-UTF-8 root")?))?;
     let conn = ManagedConnection::open_local("index.duckdb", &Default::default())?;
-    let importer = TarImporter::new(op.clone(), conn.try_clone()?).await?;
+    let importer = TarImporter::new(op.clone(), conn.try_clone()?).await?
+        .with_mode(ImportMode::RefreshIfChanged);
     let archive = "webdataset.tar";
-    if TarIndex::open(&conn, archive)?.is_none() {
-        importer.import(archive).await?;
-    }
+    importer.import(archive).await?;
 
     let reader = TarReader::new(op, conn);
     if let Some(bytes) = reader.read(archive, "001.txt").await? {
@@ -71,13 +70,37 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 ```
 
 Run with the repository's `testdata/` in the working directory. The first
-run creates `index.duckdb`. Subsequent runs reuse the indexed path. For a
+run creates `index.duckdb`. Subsequent runs check the object for changes. For a
 read-only application, open the existing database and construct `TarReader`
 directly. Only import needs `duck_schema`.
 
-Use one writer per database. `import_many(&["a.tar", "b.tar"])` returns
-member counts in input order. Each archive commits independently. A duplicate
-path or failed scan stops the call and leaves earlier commits intact.
+### Resume or refresh an import
+
+```rust
+let summary = importer.import_prefix("train/").await?;
+println!("{} written, {} skipped", summary.written, summary.skipped);
+```
+
+`import_prefix` recursively lists objects ending in `.tar`. Use `""` for the
+whole root or `"train/shard-"` to match a filename prefix within a directory.
+Deleted objects leave their index rows intact. Use one writer per database.
+
+| ImportMode | Behavior for an indexed path |
+| --- | --- |
+| `Create` (default) | Return an error |
+| `SkipExisting` | Skip without checking the object. Useful for resuming immutable datasets |
+| `RefreshIfChanged` | Compare size, ETag and modification time. Rescan if any differ or both identity fields are absent |
+| `Replace` | Always rescan, even if the metadata matches |
+
+New paths are imported in every mode. `import_many(&["a.tar", "b.tar"])`
+returns member counts in input order. A skipped archive and an empty TAR
+both return zero. Prefix summaries count them separately. Each archive commits
+independently. An error stops the call and preserves earlier commits.
+
+`importer.refresh(path).await?` uses `RefreshIfChanged` for one path regardless
+of the configured mode. A rebuild keeps the archive ID and replaces all member
+rows atomically. On failure the old index survives, but it may be stale.
+Reopen existing `TarIndex` handles after a refresh.
 
 ### Offline use
 
@@ -176,7 +199,7 @@ ORDER BY e.ordinal;
   the backend supports If-Match and an ETag is available. Otherwise it checks
   size and available identity metadata before fetching ranges. This cannot
   detect every same-size rewrite or prevent an overwrite during a read.
-- If an archive changes, rebuild its index in a fresh database or import
-  the replacement under a new object path.
+- If a rewrite can preserve all observed metadata, select `ImportMode::Replace`
+  to force a rebuild. No mode hashes the full archive.
 
 [MIT license](LICENSE)

@@ -95,11 +95,15 @@ impl TarReader {
         let name = archive.to_owned();
         let keys: Vec<_> = keys.iter().map(|key| key.to_string()).collect();
         spawn_blocking(move || {
-            let conn = pool.get()?;
-            let index = TarIndex::open(&conn, &name)?.ok_or(Error::NotIndexed(name))?;
+            // Keep object identity and member offsets in the same refresh snapshot.
+            let mut conn = pool.get()?;
+            let tx = conn.transaction()?;
+            let index = TarIndex::open(&tx, &name)?.ok_or(Error::NotIndexed(name))?;
             let keys: Vec<_> = keys.iter().map(String::as_str).collect();
             let result = query(&index, &keys)?;
-            Ok((index.archive, result))
+            let archive = index.archive;
+            tx.commit()?;
+            Ok((archive, result))
         })
         .await?
     }

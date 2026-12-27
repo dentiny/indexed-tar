@@ -8,6 +8,16 @@ pub enum Error {
     #[error("blocking worker failed: {0}")]
     Worker(#[from] tokio::task::JoinError),
 
+    #[error("archive is already indexed: {0}")]
+    AlreadyIndexed(String),
+
+    #[error("failed to import {path}: {source}")]
+    Import {
+        path: String,
+        #[source]
+        source: Box<Error>,
+    },
+
     #[error("archive is not indexed: {0}")]
     NotIndexed(String),
 
