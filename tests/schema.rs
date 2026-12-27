@@ -1,16 +1,17 @@
+mod common;
 use std::io::Cursor;
 
-use duckdb_session_wrapper::duckdb::Connection;
-use indexed_tar::{Archive, TarEntry, import::write_index, read::TarIndex, schema};
+use duckdb_session_wrapper::DatabaseTarget;
+use indexed_tar::{Archive, Database, TarEntry, import::write_index, read::TarIndex, schema};
 
-#[test]
-fn reopen_preserves_duplicate_names_in_archive_order() -> Result<(), Box<dyn std::error::Error>> {
-    let dir = tempfile::tempdir()?;
+#[tokio::test]
+async fn reopen_preserves_duplicate_names_in_archive_order()
+-> Result<(), Box<dyn std::error::Error>> {
+    let dir = tokio::task::spawn_blocking(tempfile::tempdir).await??;
     let path = dir.path().join("indexed_tar.duckdb");
     {
-        let mut conn = Connection::open(&path)?;
-        conn.execute_batch("LOAD duck_schema")?;
-        schema::initialize(&conn)?;
+        let conn = Database::open(DatabaseTarget::Local(path.clone()), common::options()).await?;
+        schema::initialize(&conn).await?;
         let tar = include_bytes!("../testdata/sample.tar");
         let archive = Archive {
             archive_id: 1,
@@ -22,19 +23,26 @@ fn reopen_preserves_duplicate_names_in_archive_order() -> Result<(), Box<dyn std
         // A late failure must leave the same ID and path available for retry.
         let mut damaged = tar.to_vec();
         *damaged.last_mut().unwrap() = 1;
-        assert!(write_index(&mut conn, &archive, Cursor::new(damaged)).is_err());
-        assert_eq!(write_index(&mut conn, &archive, Cursor::new(tar))?, 3);
+        assert!(
+            write_index(&conn, &archive, Cursor::new(damaged))
+                .await
+                .is_err()
+        );
+        assert_eq!(write_index(&conn, &archive, Cursor::new(tar)).await?, 3);
+        conn.close().await?;
     }
-    let conn = Connection::open(path)?;
-    let index = TarIndex::open(&conn, "./sample.tar")?.unwrap();
-    let entries = index.list()?;
+    let conn = Database::open(DatabaseTarget::Local(path), Default::default()).await?;
+    let index = TarIndex::open(&conn, "./sample.tar").await?.unwrap();
+    let entries = index.list().await?;
     assert_eq!(entries.len(), 3);
-    assert_eq!(index.list_prefix("aa")?, entries[1..2]);
-    let last = index.get("a")?.unwrap();
+    assert_eq!(index.list_prefix("aa").await?, entries[1..2]);
+    let last = index.get("a").await?.unwrap();
     assert_eq!(last.data_offset, 4096);
     assert_eq!(last, entries[2]);
     assert_eq!(
-        index.get_many(&["a", "missing", &entries[1].path, "a"])?,
+        index
+            .get_many(&["a", "missing", &entries[1].path, "a"])
+            .await?,
         [
             Some(last.clone()),
             None,
@@ -42,6 +50,9 @@ fn reopen_preserves_duplicate_names_in_archive_order() -> Result<(), Box<dyn std
             Some(last)
         ]
     );
+    drop(index);
+    conn.close().await?;
+    tokio::task::spawn_blocking(move || dir.close()).await??;
     Ok(())
 }
 

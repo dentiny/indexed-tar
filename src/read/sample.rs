@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use bytes::Bytes;
 use duckdb_session_wrapper::duckdb::{ToSql, params_from_iter};
 
-use super::{TarIndex, TarReader, entry};
+use super::{IndexQuery, TarReader, entry};
 use crate::{Result, TarEntry};
 
 /// A WebDataset sample with ASCII-lowercased field names and undecoded payloads.
@@ -71,8 +71,8 @@ struct SamplePlan {
     entries: Vec<Option<TarEntry>>,
 }
 
-impl TarIndex<'_> {
-    fn sample_plan(&self, keys: &[&str], fields: Option<&HashSet<String>>) -> Result<SamplePlan> {
+impl IndexQuery<'_> {
+    fn sample_plan(&self, keys: &[String], fields: Option<&HashSet<String>>) -> Result<SamplePlan> {
         let mut plan = SamplePlan::default();
         if keys.is_empty() {
             return Ok(plan);
@@ -85,7 +85,7 @@ impl TarIndex<'_> {
               WHERE archive_id = ? AND sample_key <> '' AND sample_key IN ({placeholders})
               ORDER BY ordinal"
         );
-        let args = std::iter::once(&self.archive.archive_id as &dyn ToSql)
+        let args = std::iter::once(&self.archive_id as &dyn ToSql)
             .chain(keys.iter().map(|key| key as &dyn ToSql));
         let mut stmt = self.conn.prepare(&sql)?;
         let mut rows = stmt.query(params_from_iter(args))?;

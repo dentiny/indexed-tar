@@ -2,8 +2,9 @@
 
 use std::error::Error;
 
-use duckdb_session_wrapper::{ConnectionOptions, ManagedConnection};
+use duckdb_session_wrapper::{ConnectionOptions, DatabaseTarget};
 use indexed_tar::{
+    Database,
     import::TarImporter,
     read::{TarIndex, TarReader},
 };
@@ -12,29 +13,33 @@ use opendal::{Operator, services::Fs};
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn Error>> {
     let op = Operator::new(Fs::default().root(concat!(env!("CARGO_MANIFEST_DIR"), "/testdata")))?;
-    let dir = tempfile::tempdir()?;
+    let dir = tokio::task::spawn_blocking(tempfile::tempdir).await??;
     let db = dir.path().join("index.duckdb");
     let options = ConnectionOptions::default();
 
     {
-        let conn = ManagedConnection::open_local(&db, &options)?;
-        let importer = TarImporter::new(op.clone(), conn).await?;
+        let conn = Database::open(DatabaseTarget::Local(db.clone()), options.clone()).await?;
+        let importer = TarImporter::new(op.clone(), conn.clone()).await?;
         let counts = importer
             .import_many(&["sample.tar", "webdataset.tar"])
             .await?;
         println!("Members per archive: {counts:?}");
+        drop(importer);
+        conn.close().await?;
     }
 
-    let conn = ManagedConnection::open_local(&db, &options)?;
-    let index = TarIndex::open(&conn, "webdataset.tar")?.ok_or("archive not indexed")?;
-    for entry in index.list_prefix("train.v1/")? {
+    let conn = Database::open(DatabaseTarget::Local(db), options).await?;
+    let index = TarIndex::open(&conn, "webdataset.tar")
+        .await?
+        .ok_or("archive not indexed")?;
+    for entry in index.list_prefix("train.v1/").await? {
         println!(
             "{} at {} ({} bytes)",
             entry.path, entry.data_offset, entry.size
         );
     }
 
-    let reader = TarReader::new(op, conn);
+    let reader = TarReader::new(op, conn.clone());
     let data = reader
         .read("sample.tar", "a")
         .await?
@@ -63,5 +68,9 @@ async fn main() -> Result<(), Box<dyn Error>> {
             println!("{} {name}: {}", sample.key, std::str::from_utf8(&bytes)?);
         }
     }
+    drop(index);
+    drop(reader);
+    conn.close().await?;
+    tokio::task::spawn_blocking(move || dir.close()).await??;
     Ok(())
 }

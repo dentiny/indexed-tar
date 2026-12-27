@@ -43,28 +43,31 @@ use a local checkout as a path dependency.
 indexed-tar = { path = "../indexed-tar" }
 duckdb-session-wrapper = "0.2.2"
 opendal = { version = "0.60", default-features = false, features = ["services-fs"] }
-tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+tokio = { version = "1", features = ["fs", "macros", "rt-multi-thread"] }
 ```
 
 ```rust
-use duckdb_session_wrapper::ManagedConnection;
-use indexed_tar::{import::{ImportMode, TarImporter}, read::TarReader};
+use duckdb_session_wrapper::DatabaseTarget;
+use indexed_tar::{Database, import::{ImportMode, TarImporter}, read::TarReader};
 use opendal::{Operator, services::Fs};
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let root = std::fs::canonicalize("testdata")?;
+    let root = tokio::fs::canonicalize("testdata").await?;
     let op = Operator::new(Fs::default().root(root.to_str().ok_or("non-UTF-8 root")?))?;
-    let conn = ManagedConnection::open_local("index.duckdb", &Default::default())?;
-    let importer = TarImporter::new(op.clone(), conn.try_clone()?).await?
+    let conn = Database::open(DatabaseTarget::Local("index.duckdb".into()), Default::default()).await?;
+    let importer = TarImporter::new(op.clone(), conn.clone()).await?
         .with_mode(ImportMode::RefreshIfChanged);
     let archive = "webdataset.tar";
     importer.import(archive).await?;
 
-    let reader = TarReader::new(op, conn);
+    let reader = TarReader::new(op, conn.clone());
     if let Some(bytes) = reader.read(archive, "001.txt").await? {
         println!("{}", std::str::from_utf8(&bytes)?);
     }
+    drop(importer);
+    drop(reader);
+    conn.close().await?;
     Ok(())
 }
 ```
@@ -128,11 +131,28 @@ The example reads object metadata and ranges, builds an in-memory index on
 each run, and prints the member size. For repeated reads, use the persistent
 index pattern above with the object store operator.
 
+## Async I/O
+
+Run I/O operations on Tokio. OpenDAL handles listing, object metadata and
+range reads asynchronously. DuckDB and the TAR parser are synchronous, so
+they run on blocking workers. The parser seeks through an async reader via
+`SyncIoBridge` without buffering the entire archive.
+
+When migrating callers, pass a shared `Database` to `schema::initialize`,
+`write_index` and `TarIndex::open`. Await these calls, all metadata queries
+and `scan`. The cached `archive()` getter stays synchronous. Both `scan` and
+`write_index` take an owned Tokio `AsyncRead + AsyncSeek + Unpin + Send + 'static`
+reader. The scan callback runs on a blocking worker and must be `Send + 'static`.
+
+Drop readers, importers and index handles before awaiting `db.close()` on
+the last handle if you need to wait for file closure. Automatic cleanup
+inside Tokio runs in the background.
+
 ## Lookup and sample semantics
 
 | Operation | Result |
 | --- | --- |
-| `TarIndex::open(&conn, path)` | Synchronous metadata access, or `None` for an unknown archive |
+| `TarIndex::open(&conn, path).await?` | Metadata access, or `None` for an unknown archive |
 | `get`, `get_many` | Last occurrence of each exact member path |
 | `list`, `list_prefix` | All occurrences in archive order, with literal prefix matching |
 | `read`, `read_many` | Raw `Bytes` for files. Missing members return `None`. Empty files return `Some` with zero bytes |

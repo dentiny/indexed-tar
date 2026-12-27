@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use duckdb_session_wrapper::ArrowAppender;
 use duckdb_session_wrapper::duckdb::{
-    Connection, Transaction,
+    Transaction,
     arrow::{
         array::{ArrayBuilder, ArrayRef, StringBuilder, UInt8Builder, UInt64Builder},
         record_batch::RecordBatch,
@@ -20,12 +20,12 @@ const BATCH_SIZE: usize = 2048;
 /// Call [`crate::schema::initialize`] once before importing archives. The caller
 /// supplies a unique archive ID and path. Existing indexes are never replaced.
 /// Returns the number of members committed.
-pub fn write_index(
-    conn: &mut Connection,
+pub async fn write_index(
+    db: &crate::Database,
     archive: &Archive,
-    mut reader: impl Read + Seek,
+    mut reader: impl tokio::io::AsyncRead + tokio::io::AsyncSeek + Unpin + Send + 'static,
 ) -> Result<u64> {
-    let actual = reader.seek(SeekFrom::End(0))?;
+    let actual = tokio::io::AsyncSeekExt::seek(&mut reader, SeekFrom::End(0)).await?;
     if actual != archive.size {
         return Err(Error::ArchiveSize {
             expected: archive.size,
@@ -33,10 +33,15 @@ pub fn write_index(
         });
     }
 
-    let tx = conn.transaction()?;
-    let count = insert_index(&tx, archive, reader, false)?;
-    tx.commit()?;
-    Ok(count)
+    let archive = archive.clone();
+    let reader = tokio_util::io::SyncIoBridge::new(reader);
+    db.run(move |conn| {
+        let tx = conn.transaction()?;
+        let count = insert_index(&tx, &archive, reader, false)?;
+        tx.commit()?;
+        Ok(count)
+    })
+    .await
 }
 
 /// Caller owns the transaction, including any final object identity check.

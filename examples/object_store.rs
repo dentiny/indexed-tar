@@ -2,8 +2,8 @@
 
 use std::{env, error::Error};
 
-use duckdb_session_wrapper::ManagedConnection;
-use indexed_tar::{import::TarImporter, read::TarReader};
+use duckdb_session_wrapper::DatabaseTarget;
+use indexed_tar::{Database, import::TarImporter, read::TarReader};
 use opendal::{Operator, services::S3};
 
 #[tokio::main]
@@ -21,15 +21,18 @@ async fn main() -> Result<(), Box<dyn Error>> {
         _ => return Err("expected s3 or oss".into()),
     })?;
 
-    let conn = ManagedConnection::open_in_memory(&Default::default())?;
-    let importer = TarImporter::new(op.clone(), conn.try_clone()?).await?;
+    let conn = Database::open(DatabaseTarget::InMemory, Default::default()).await?;
+    let importer = TarImporter::new(op.clone(), conn.clone()).await?;
     println!("Indexed {} members", importer.import(archive).await?);
 
-    let reader = TarReader::new(op, conn);
+    let reader = TarReader::new(op, conn.clone());
     let data = reader
         .read(archive, member)
         .await?
         .ok_or("missing member")?;
     println!("{member}: {} bytes", data.len());
+    drop(importer);
+    drop(reader);
+    conn.close().await?;
     Ok(())
 }
