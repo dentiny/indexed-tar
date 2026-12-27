@@ -18,7 +18,6 @@ async fn main() -> Result<(), Box<dyn Error>> {
 
     {
         let conn = ManagedConnection::open_local(&db, &options)?;
-        conn.execute_batch("LOAD duck_schema")?;
         let importer = TarImporter::new(op.clone(), conn).await?;
         let counts = importer
             .import_many(&["sample.tar", "webdataset.tar"])

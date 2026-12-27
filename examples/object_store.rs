@@ -22,7 +22,6 @@ async fn main() -> Result<(), Box<dyn Error>> {
     })?;
 
     let conn = ManagedConnection::open_in_memory(&Default::default())?;
-    conn.execute_batch("LOAD duck_schema")?;
     let importer = TarImporter::new(op.clone(), conn.try_clone()?).await?;
     println!("Indexed {} members", importer.import(archive).await?);
 

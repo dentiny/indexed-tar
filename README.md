@@ -18,14 +18,11 @@ discoverable by the linker. Set `DUCKDB_LIB_DIR` to the directory containing
 the library if needed. Alternatively, add `--features bundled` to Cargo commands
 to compile DuckDB from source with a C++ toolchain.
 
-The examples and integration tests explicitly load the
+`TarImporter::new` automatically force-installs and loads the
 [duck_schema](https://github.com/dentiny/duckdb_schema_management) community
-extension. Install it once using a DuckDB CLI matching the **runtime library
-version and platform**. With `bundled`, check the locked DuckDB version before
-choosing the CLI.
+extension unless it is already loaded. The examples require network access.
 
 ```sh
-duckdb :memory: "INSTALL duck_schema FROM community"
 cargo run --locked --example local
 ```
 
@@ -59,7 +56,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let root = std::fs::canonicalize("testdata")?;
     let op = Operator::new(Fs::default().root(root.to_str().ok_or("non-UTF-8 root")?))?;
     let conn = ManagedConnection::open_local("index.duckdb", &Default::default())?;
-    conn.execute_batch("LOAD duck_schema")?;
     let importer = TarImporter::new(op.clone(), conn.try_clone()?).await?;
     let archive = "webdataset.tar";
     if TarIndex::open(&conn, archive)?.is_none() {
@@ -77,12 +73,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 Run with the repository's `testdata/` in the working directory. The first
 run creates `index.duckdb`. Subsequent runs reuse the indexed path. For a
 read-only application, open the existing database and construct `TarReader`
-directly. Only import needs `duck_schema`. If the extension is not already
-loaded, `TarImporter::new` requests a community force-install and load.
+directly. Only import needs `duck_schema`.
 
 Use one writer per database. `import_many(&["a.tar", "b.tar"])` returns
 member counts in input order. Each archive commits independently. A duplicate
 path or failed scan stops the call and leaves earlier commits intact.
+
+### Offline use
+
+Install `duck_schema` for your DuckDB runtime version and platform before
+going offline. Configure the import connection with
+`ConnectionOptions::default().with_extension(ExtensionSpec::load_only("duck_schema"))`
+to preload it without a download. Integration tests also expect the extension
+to be installed locally.
 
 ## S3 and Alibaba Cloud OSS
 
