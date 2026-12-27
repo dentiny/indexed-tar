@@ -1,12 +1,15 @@
 use duckdb_session_wrapper::ManagedConnection;
-use indexed_tar::{import::TarImporter, read::TarIndex};
+use indexed_tar::{
+    import::TarImporter,
+    read::{RangePlanner, TarIndex, TarReader},
+};
 use opendal::{
     Operator,
     services::{Fs, Memory},
 };
 
 #[tokio::test]
-async fn import_preserves_each_shard() -> indexed_tar::Result<()> {
+async fn import_and_read_shards() -> indexed_tar::Result<()> {
     let dir = tempfile::tempdir().unwrap();
     for op in [
         Operator::new(Memory::default())?,
@@ -24,7 +27,7 @@ async fn check_import(op: Operator) -> indexed_tar::Result<()> {
     }
     let conn = ManagedConnection::open_in_memory(&Default::default())?;
     conn.execute_batch("LOAD duck_schema")?;
-    let importer = TarImporter::new(op, conn.try_clone()?).await?;
+    let importer = TarImporter::new(op.clone(), conn.try_clone()?).await?;
     assert_eq!(importer.import_many(&["a.tar", "b.tar"]).await?, [3, 3]);
     assert!(importer.import("./a.tar").await.is_err());
     for path in ["a.tar", "b.tar"] {
@@ -33,5 +36,28 @@ async fn check_import(op: Operator) -> indexed_tar::Result<()> {
         assert_eq!(index.list()?.len(), 3);
     }
     assert!(TarIndex::open(&conn, "missing.tar")?.is_none());
+    let reader = TarReader::new(op.clone(), conn);
+    assert_eq!(reader.read("a.tar", "a").await?.unwrap(), "last");
+    let reader = reader.with_planner(RangePlanner {
+        max_range_bytes: 2.try_into().unwrap(),
+        ..Default::default()
+    });
+    let data = reader
+        .read_many("b.tar", &["a", "missing", &"a".repeat(150), "a"])
+        .await?;
+    assert_eq!(
+        data,
+        [
+            Some("last".into()),
+            None,
+            Some("".into()),
+            Some("last".into())
+        ]
+    );
+    op.write("b.tar", "changed").await?;
+    assert!(matches!(
+        reader.read("b.tar", "a").await,
+        Err(indexed_tar::Error::StaleIndex(_))
+    ));
     Ok(())
 }
