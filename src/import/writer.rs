@@ -5,7 +5,7 @@ use duckdb_session_wrapper::ArrowAppender;
 use duckdb_session_wrapper::duckdb::{
     Connection,
     arrow::{
-        array::{ArrayRef, StringArray, UInt8Array, UInt64Array},
+        array::{ArrayBuilder, ArrayRef, StringBuilder, UInt8Builder, UInt64Builder},
         record_batch::RecordBatch,
     },
     params,
@@ -46,40 +46,58 @@ pub fn write_index(
         ],
     )?;
     let mut appender = ArrowAppender::new(&tx, "indexed_tar_entries")?;
-    let mut rows = Vec::with_capacity(BATCH_SIZE);
+    let mut batch = EntryBatchBuilder::default();
     let count = super::scan_with_size(reader, actual, |entry| {
-        rows.push(entry);
-        if rows.len() == BATCH_SIZE {
-            appender.append_batch(batch(archive.archive_id, &rows)?)?;
-            rows.clear();
+        batch.append(archive.archive_id, entry);
+        if batch.len() == BATCH_SIZE {
+            appender.append_batch(batch.finish()?)?;
         }
         Ok(())
     })?;
-    if !rows.is_empty() {
-        appender.append_batch(batch(archive.archive_id, &rows)?)?;
+    if batch.len() > 0 {
+        appender.append_batch(batch.finish()?)?;
     }
     appender.finish()?;
     tx.commit()?;
     Ok(count)
 }
 
-// DuckDB appends by position. Keep columns in migration order.
-fn batch(archive_id: u64, rows: &[TarEntry]) -> Result<RecordBatch> {
-    let column = |f: fn(&TarEntry) -> u64| -> ArrayRef {
-        Arc::new(UInt64Array::from_iter_values(rows.iter().map(f)))
-    };
-    let paths = StringArray::from_iter_values(rows.iter().map(|row| row.path.as_str()));
-    let types = UInt8Array::from_iter_values(rows.iter().map(|row| row.entry_type.as_byte()));
-    Ok(RecordBatch::try_from_iter([
-        (
-            "archive_id",
-            Arc::new(UInt64Array::from(vec![archive_id; rows.len()])) as ArrayRef,
-        ),
-        ("ordinal", column(|row| row.ordinal)),
-        ("path", Arc::new(paths)),
-        ("header_offset", column(|row| row.header_offset)),
-        ("data_offset", column(|row| row.data_offset)),
-        ("size", column(|row| row.size)),
-        ("entry_type", Arc::new(types)),
-    ])?)
+#[derive(Default)]
+struct EntryBatchBuilder {
+    archive_id: UInt64Builder,
+    ordinal: UInt64Builder,
+    path: StringBuilder,
+    header_offset: UInt64Builder,
+    data_offset: UInt64Builder,
+    size: UInt64Builder,
+    entry_type: UInt8Builder,
+}
+
+impl EntryBatchBuilder {
+    fn len(&self) -> usize {
+        self.ordinal.len()
+    }
+
+    fn append(&mut self, archive_id: u64, entry: TarEntry) {
+        self.archive_id.append_value(archive_id);
+        self.ordinal.append_value(entry.ordinal);
+        self.path.append_value(entry.path);
+        self.header_offset.append_value(entry.header_offset);
+        self.data_offset.append_value(entry.data_offset);
+        self.size.append_value(entry.size);
+        self.entry_type.append_value(entry.entry_type.as_byte());
+    }
+
+    // DuckDB appends by position. Keep columns in migration order.
+    fn finish(&mut self) -> Result<RecordBatch> {
+        Ok(RecordBatch::try_from_iter([
+            ("archive_id", Arc::new(self.archive_id.finish()) as ArrayRef),
+            ("ordinal", Arc::new(self.ordinal.finish())),
+            ("path", Arc::new(self.path.finish())),
+            ("header_offset", Arc::new(self.header_offset.finish())),
+            ("data_offset", Arc::new(self.data_offset.finish())),
+            ("size", Arc::new(self.size.finish())),
+            ("entry_type", Arc::new(self.entry_type.finish())),
+        ])?)
+    }
 }
