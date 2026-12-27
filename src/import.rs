@@ -2,7 +2,7 @@
 
 mod importer;
 mod writer;
-pub use importer::TarImporter;
+pub use importer::{ImportMode, ImportSummary, TarImporter};
 pub use writer::write_index;
 
 use std::io::{ErrorKind, Read, Seek, SeekFrom};

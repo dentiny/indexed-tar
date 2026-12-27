@@ -1,5 +1,7 @@
 use std::ops::Range;
 
+use duckdb_session_wrapper::duckdb::{self, Connection, OptionalExt};
+
 use crate::{Error, Result};
 
 /// An indexed TAR object in the configured storage root.
@@ -12,6 +14,25 @@ pub struct Archive {
     pub etag: Option<String>,
     /// UTC microseconds since the Unix epoch.
     pub last_modified_us: Option<i64>,
+}
+
+impl Archive {
+    pub(crate) fn lookup(conn: &Connection, path: &str) -> duckdb::Result<Option<Self>> {
+        conn.prepare_cached(
+            "SELECT archive_id, path, size, etag, last_modified_us
+             FROM indexed_tar_archives WHERE path = ?",
+        )?
+        .query_row([path], |row| {
+            Ok(Archive {
+                archive_id: row.get(0)?,
+                path: row.get(1)?,
+                size: row.get(2)?,
+                etag: row.get(3)?,
+                last_modified_us: row.get(4)?,
+            })
+        })
+        .optional()
+    }
 }
 
 /// One member of an uncompressed TAR. Paths may repeat within an archive.

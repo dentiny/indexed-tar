@@ -23,26 +23,11 @@ pub struct TarIndex<'a> {
 impl<'a> TarIndex<'a> {
     /// Look up an archive by its operator-relative path. Missing archives return `None`.
     pub fn open(conn: &'a Connection, path: &str) -> Result<Option<Self>> {
-        let archive = conn
-            .query_row(
-                "SELECT archive_id, path, size, etag, last_modified_us
-                 FROM indexed_tar_archives WHERE path = ?",
-                [opendal::raw::normalize_path(path)],
-                |row| {
-                    Ok(Archive {
-                        archive_id: row.get(0)?,
-                        path: row.get(1)?,
-                        size: row.get(2)?,
-                        etag: row.get(3)?,
-                        last_modified_us: row.get(4)?,
-                    })
-                },
-            )
-            .optional()?;
+        let archive = Archive::lookup(conn, &opendal::raw::normalize_path(path))?;
         Ok(archive.map(|archive| Self { conn, archive }))
     }
 
-    /// Object metadata recorded at import time.
+    /// Object metadata as of open. Reopen after refreshing the index.
     pub fn archive(&self) -> &Archive {
         &self.archive
     }

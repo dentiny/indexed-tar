@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use duckdb_session_wrapper::ArrowAppender;
 use duckdb_session_wrapper::duckdb::{
-    Connection,
+    Connection, Transaction,
     arrow::{
         array::{ArrayBuilder, ArrayRef, StringBuilder, UInt8Builder, UInt64Builder},
         record_batch::RecordBatch,
@@ -34,20 +34,49 @@ pub fn write_index(
     }
 
     let tx = conn.transaction()?;
-    tx.execute(
-        "INSERT INTO indexed_tar_archives
-         (archive_id, path, size, etag, last_modified_us) VALUES (?, ?, ?, ?, ?)",
-        params![
-            archive.archive_id,
-            archive.path,
-            archive.size,
-            archive.etag,
-            archive.last_modified_us
-        ],
-    )?;
-    let mut appender = ArrowAppender::new(&tx, "indexed_tar_entries")?;
+    let count = insert_index(&tx, archive, reader, false)?;
+    tx.commit()?;
+    Ok(count)
+}
+
+/// Caller owns the transaction, including any final object identity check.
+pub(super) fn insert_index(
+    tx: &Transaction<'_>,
+    archive: &Archive,
+    reader: impl Read + Seek,
+    replace: bool,
+) -> Result<u64> {
+    if replace {
+        tx.execute(
+            "DELETE FROM indexed_tar_entries WHERE archive_id = ?",
+            [archive.archive_id],
+        )?;
+        tx.execute(
+            "UPDATE indexed_tar_archives SET size = ?, etag = ?, last_modified_us = ?
+             WHERE archive_id = ?",
+            params![
+                archive.size,
+                archive.etag,
+                archive.last_modified_us,
+                archive.archive_id
+            ],
+        )?;
+    } else {
+        tx.execute(
+            "INSERT INTO indexed_tar_archives
+             (archive_id, path, size, etag, last_modified_us) VALUES (?, ?, ?, ?, ?)",
+            params![
+                archive.archive_id,
+                archive.path,
+                archive.size,
+                archive.etag,
+                archive.last_modified_us
+            ],
+        )?;
+    }
+    let mut appender = ArrowAppender::new(tx, "indexed_tar_entries")?;
     let mut batch = EntryBatchBuilder::default();
-    let count = super::scan_with_size(reader, actual, |entry| {
+    let count = super::scan_with_size(reader, archive.size, |entry| {
         batch.append(archive.archive_id, entry);
         if batch.len() == BATCH_SIZE {
             appender.append_batch(batch.finish()?)?;
@@ -58,7 +87,6 @@ pub fn write_index(
         appender.append_batch(batch.finish()?)?;
     }
     appender.finish()?;
-    tx.commit()?;
     Ok(count)
 }
 
