@@ -1,5 +1,8 @@
 //! Look up indexed members and read their byte ranges through OpenDAL.
 
+mod planner;
+pub use planner::{RangePlanner, ReadRange, ReadSlice};
+
 use duckdb_session_wrapper::duckdb::{
     self, Connection, OptionalExt, Row, ToSql, params, params_from_iter,
 };
