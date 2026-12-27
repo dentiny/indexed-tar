@@ -23,6 +23,17 @@ impl TarReader {
         self.samples(archive, keys, None).await
     }
 
+    /// Read (archive path, sample key) pairs without mixing fields across archives.
+    pub async fn read_samples_from_archives(
+        &self,
+        requests: &[(&str, &str)],
+    ) -> Result<Vec<Option<Sample>>> {
+        self.by_archive(requests, async |archive, keys| {
+            self.read_samples(archive, keys).await
+        })
+        .await
+    }
+
     /// Read selected fields without a leading dot. Missing fields are omitted.
     /// An existing sample with no selected fields has an empty field map.
     pub async fn read_sample_fields(

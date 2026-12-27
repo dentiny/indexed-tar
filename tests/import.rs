@@ -127,3 +127,56 @@ async fn resume_and_refresh_shards() -> indexed_tar::Result<()> {
     tokio::task::spawn_blocking(move || dir.close()).await??;
     Ok(())
 }
+
+#[tokio::test]
+async fn shared_index_keeps_archives_separate() -> indexed_tar::Result<()> {
+    let op = Operator::new(Memory::default())?;
+    let a = "train/shard.tar";
+    let b = "test/shard.tar";
+    let tar = include_bytes!("../testdata/sample.tar").as_slice();
+    op.write(a, tar).await?;
+    op.write(b, tar).await?;
+    let db = Database::open(DatabaseTarget::InMemory, common::options()).await?;
+    let (first, second) = tokio::try_join!(
+        TarImporter::new(op.clone(), db.clone()),
+        TarImporter::new(op.clone(), db.clone())
+    )?;
+    tokio::try_join!(first.import(a), second.import(b))?;
+    let all = db.list_archives("").await?;
+    assert_eq!(
+        all.iter().map(|v| v.path.as_str()).collect::<Vec<_>>(),
+        [b, a]
+    );
+    assert_ne!(all[0].archive_id, all[1].archive_id);
+    assert_eq!(db.archives_for_member("a").await?, all);
+    assert_eq!(db.list_archives("train/").await?, all[1..]);
+
+    op.write(a, include_bytes!("../testdata/webdataset.tar").as_slice())
+        .await?;
+    first.with_mode(ImportMode::Replace).import(a).await?;
+    assert_eq!(db.archives_for_member("a").await?, all[..1]);
+    let reader = TarReader::new(op, db);
+    let files = reader
+        .read_many_from_archives(&[
+            (a, "001.txt"),
+            (b, "a"),
+            (a, "a"),
+            ("./train/shard.tar", "001.txt"),
+        ])
+        .await?;
+    assert_eq!(
+        files,
+        [
+            Some("other".into()),
+            Some("last".into()),
+            None,
+            Some("other".into())
+        ]
+    );
+    let samples = reader
+        .read_samples_from_archives(&[(b, "001"), (a, "001")])
+        .await?;
+    assert!(samples[0].is_none());
+    assert_eq!(samples[1].as_ref().unwrap().fields["txt"], "other");
+    Ok(())
+}

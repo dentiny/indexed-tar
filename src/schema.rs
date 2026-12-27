@@ -11,7 +11,12 @@ use crate::{Database, Result};
 /// Preload `duck_schema` for offline use. Otherwise the wrapper force-installs
 /// and loads it from the community repository.
 pub async fn initialize(db: &Database) -> Result<()> {
-    db.run(|conn| migrate_tables(conn)).await
+    let guard = db.lock_writer().await;
+    db.run(move |conn| {
+        let _guard = guard;
+        migrate_tables(conn)
+    })
+    .await
 }
 
 fn migrate_tables(conn: &Connection) -> Result<()> {

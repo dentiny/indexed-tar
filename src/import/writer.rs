@@ -35,7 +35,9 @@ pub async fn write_index(
 
     let archive = archive.clone();
     let reader = tokio_util::io::SyncIoBridge::new(reader);
+    let guard = db.lock_writer().await;
     db.run(move |conn| {
+        let _guard = guard;
         let tx = conn.transaction()?;
         let count = insert_index(&tx, &archive, reader, false)?;
         tx.commit()?;

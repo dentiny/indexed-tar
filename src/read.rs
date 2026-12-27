@@ -13,6 +13,38 @@ use duckdb_session_wrapper::duckdb::{
 
 use crate::{Archive, Database, Result, TarEntry};
 
+impl Database {
+    /// List indexed archives by literal path prefix in path order. Use "" for all.
+    pub async fn list_archives(&self, prefix: &str) -> Result<Vec<Archive>> {
+        let prefix = opendal::raw::normalize_path(prefix);
+        self.run(move |conn| {
+            let mut stmt = conn.prepare(
+                "SELECT archive_id, path, size, etag, last_modified_us
+                 FROM indexed_tar_archives WHERE starts_with(path, ?) ORDER BY path",
+            )?;
+            let rows = stmt.query_map([prefix.trim_start_matches('/')], Archive::from_row)?;
+            Ok(rows.collect::<duckdb::Result<_>>()?)
+        })
+        .await
+    }
+
+    /// Find every archive containing an exact member path, once each in path order.
+    pub async fn archives_for_member(&self, member: &str) -> Result<Vec<Archive>> {
+        let member = member.to_owned();
+        self.run(move |conn| {
+            let mut stmt = conn.prepare(
+                "SELECT archive_id, path, size, etag, last_modified_us
+                 FROM indexed_tar_archives
+                 WHERE archive_id IN (SELECT archive_id FROM indexed_tar_entries WHERE path = ?)
+                 ORDER BY path",
+            )?;
+            let rows = stmt.query_map([member], Archive::from_row)?;
+            Ok(rows.collect::<duckdb::Result<_>>()?)
+        })
+        .await
+    }
+}
+
 /// Asynchronous metadata queries scoped to one archive. No TAR access is required.
 pub struct TarIndex {
     db: Database,

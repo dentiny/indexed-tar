@@ -1,8 +1,6 @@
-use std::sync::Arc;
-
 use futures::TryStreamExt;
 use opendal::{Operator, options::ReaderOptions};
-use tokio::sync::{Mutex, oneshot};
+use tokio::sync::oneshot;
 use tokio_util::{compat::FuturesAsyncReadCompatExt, io::SyncIoBridge};
 
 use crate::{Archive, Database, Error, Result, schema};
@@ -33,12 +31,11 @@ pub struct ImportSummary {
 
 /// Imports uncompressed TARs from one OpenDAL storage root into a DuckDB index.
 ///
-/// Use one writer per database. Each archive commits independently. Dropping
+/// Share database clones between writers. Each archive commits independently. Dropping
 /// an import future does not cancel an already running blocking write.
 pub struct TarImporter {
     operator: Operator,
     db: Database,
-    writer: Arc<Mutex<()>>,
     mode: ImportMode,
 }
 
@@ -50,7 +47,6 @@ impl TarImporter {
         Ok(Self {
             operator,
             db,
-            writer: Arc::default(),
             mode: ImportMode::default(),
         })
     }
@@ -76,7 +72,7 @@ impl TarImporter {
     }
 
     async fn run(&self, path: &str, mode: ImportMode) -> Result<Option<u64>> {
-        let guard = self.writer.clone().lock_owned().await;
+        let guard = self.db.lock_writer().await;
         let path = opendal::raw::normalize_path(path);
         let (path, previous, archive_id) = self
             .db

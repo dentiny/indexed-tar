@@ -22,16 +22,18 @@ impl Archive {
             "SELECT archive_id, path, size, etag, last_modified_us
              FROM indexed_tar_archives WHERE path = ?",
         )?
-        .query_row([path], |row| {
-            Ok(Archive {
-                archive_id: row.get(0)?,
-                path: row.get(1)?,
-                size: row.get(2)?,
-                etag: row.get(3)?,
-                last_modified_us: row.get(4)?,
-            })
-        })
+        .query_row([path], Self::from_row)
         .optional()
+    }
+
+    pub(crate) fn from_row(row: &duckdb::Row<'_>) -> duckdb::Result<Self> {
+        Ok(Archive {
+            archive_id: row.get(0)?,
+            path: row.get(1)?,
+            size: row.get(2)?,
+            etag: row.get(3)?,
+            last_modified_us: row.get(4)?,
+        })
     }
 }
 

@@ -1,4 +1,4 @@
-use std::{num::NonZeroUsize, sync::Arc};
+use std::{collections::BTreeMap, num::NonZeroUsize, sync::Arc};
 
 use bytes::{Bytes, BytesMut};
 use duckdb_session_wrapper::ConnectionPool;
@@ -82,6 +82,43 @@ impl TarReader {
             })
             .await?;
         self.read_entries(&archive, entries).await
+    }
+
+    /// Read (archive path, member path) pairs in request order.
+    /// Each archive has its own range plan and object identity check.
+    pub async fn read_many_from_archives(
+        &self,
+        requests: &[(&str, &str)],
+    ) -> Result<Vec<Option<Bytes>>> {
+        self.by_archive(requests, async |archive, paths| {
+            self.read_many(archive, paths).await
+        })
+        .await
+    }
+
+    pub(super) async fn by_archive<T>(
+        &self,
+        requests: &[(&str, &str)],
+        read: impl AsyncFn(&str, &[&str]) -> Result<Vec<Option<T>>>,
+    ) -> Result<Vec<Option<T>>> {
+        let mut groups = BTreeMap::new();
+        for (slot, &(archive, key)) in requests.iter().enumerate() {
+            let path = opendal::raw::normalize_path(archive);
+            let (slots, keys) = groups
+                .entry(path)
+                .or_insert_with(|| (Vec::new(), Vec::new()));
+            slots.push(slot);
+            keys.push(key);
+        }
+        // Reuse the full configured range budget for one object at a time.
+        let mut out: Vec<_> = (0..requests.len()).map(|_| None).collect();
+        for (path, (slots, keys)) in groups {
+            let values = read(&path, &keys).await?;
+            for (slot, value) in slots.into_iter().zip(values) {
+                out[slot] = value;
+            }
+        }
+        Ok(out)
     }
 
     pub(super) async fn lookup<T: Send + 'static>(
