@@ -19,7 +19,7 @@ impl Database {
         let prefix = opendal::raw::normalize_path(prefix);
         self.run(move |conn| {
             let mut stmt = conn.prepare(
-                "SELECT archive_id, path, size, etag, last_modified_us
+                "SELECT archive_id, path, size, etag, epoch_us(last_modified)
                  FROM indexed_tar_archives WHERE starts_with(path, ?) ORDER BY path",
             )?;
             let rows = stmt.query_map([prefix.trim_start_matches('/')], Archive::from_row)?;
@@ -33,7 +33,7 @@ impl Database {
         let member = member.to_owned();
         self.run(move |conn| {
             let mut stmt = conn.prepare(
-                "SELECT archive_id, path, size, etag, last_modified_us
+                "SELECT archive_id, path, size, etag, epoch_us(last_modified)
                  FROM indexed_tar_archives
                  WHERE path IN (SELECT tarball_path FROM indexed_tar_entries WHERE path = ?)
                  ORDER BY path",

@@ -7,6 +7,7 @@ use indexed_tar::{Archive, Database, TarEntry, import::write_index, read::TarInd
 #[tokio::test]
 async fn reopen_preserves_duplicate_names_in_archive_order()
 -> Result<(), Box<dyn std::error::Error>> {
+    let modified = "2026-01-02T03:04:05.123456+08:00".parse::<jiff::Timestamp>()?;
     let dir = tokio::task::spawn_blocking(tempfile::tempdir).await??;
     let path = dir.path().join("indexed_tar.duckdb");
     {
@@ -18,7 +19,7 @@ async fn reopen_preserves_duplicate_names_in_archive_order()
             path: "sample.tar".into(),
             size: tar.len() as u64,
             etag: None,
-            last_modified_us: None,
+            last_modified: Some(modified),
         };
         // A late failure must leave the same ID and path available for retry.
         let mut damaged = tar.to_vec();
@@ -29,10 +30,26 @@ async fn reopen_preserves_duplicate_names_in_archive_order()
                 .is_err()
         );
         assert_eq!(write_index(&conn, &archive, Cursor::new(tar)).await?, 3);
+        let undated = Archive {
+            archive_id: 2,
+            path: "undated.tar".into(),
+            last_modified: None,
+            ..archive
+        };
+        write_index(&conn, &undated, Cursor::new(tar)).await?;
         conn.close().await?;
     }
     let conn = Database::open(DatabaseTarget::Local(path), Default::default()).await?;
     let index = TarIndex::open(&conn, "./sample.tar").await?.unwrap();
+    assert_eq!(index.archive().last_modified, Some(modified));
+    assert_eq!(
+        TarIndex::open(&conn, "undated.tar")
+            .await?
+            .unwrap()
+            .archive()
+            .last_modified,
+        None
+    );
     let entries = index.list().await?;
     assert_eq!(entries.len(), 3);
     assert_eq!(index.list_prefix("aa").await?, entries[1..2]);

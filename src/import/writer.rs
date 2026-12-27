@@ -59,25 +59,26 @@ pub(super) fn insert_index(
             [&archive.path],
         )?;
         tx.execute(
-            "UPDATE indexed_tar_archives SET size = ?, etag = ?, last_modified_us = ?
+            "UPDATE indexed_tar_archives SET size = ?, etag = ?, last_modified = make_timestamptz(?::BIGINT)
              WHERE archive_id = ?",
             params![
                 archive.size,
                 archive.etag,
-                archive.last_modified_us,
+                archive.modified_micros(),
                 archive.archive_id
             ],
         )?;
     } else {
         tx.execute(
             "INSERT INTO indexed_tar_archives
-             (archive_id, path, size, etag, last_modified_us) VALUES (?, ?, ?, ?, ?)",
+             (archive_id, path, size, etag, last_modified)
+             VALUES (?, ?, ?, ?, make_timestamptz(?::BIGINT))",
             params![
                 archive.archive_id,
                 archive.path,
                 archive.size,
                 archive.etag,
-                archive.last_modified_us
+                archive.modified_micros()
             ],
         )?;
     }
