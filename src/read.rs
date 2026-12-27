@@ -35,7 +35,7 @@ impl Database {
             let mut stmt = conn.prepare(
                 "SELECT archive_id, path, size, etag, last_modified_us
                  FROM indexed_tar_archives
-                 WHERE archive_id IN (SELECT archive_id FROM indexed_tar_entries WHERE path = ?)
+                 WHERE path IN (SELECT tarball_path FROM indexed_tar_entries WHERE path = ?)
                  ORDER BY path",
             )?;
             let rows = stmt.query_map([member], Archive::from_row)?;
@@ -73,9 +73,14 @@ impl TarIndex {
         &self,
         f: impl FnOnce(IndexQuery<'_>) -> Result<T> + Send + 'static,
     ) -> Result<T> {
-        let archive_id = self.archive.archive_id;
+        let tarball_path = self.archive.path.clone();
         self.db
-            .run(move |conn| f(IndexQuery { conn, archive_id }))
+            .run(move |conn| {
+                f(IndexQuery {
+                    conn,
+                    tarball_path: &tarball_path,
+                })
+            })
             .await
     }
 
@@ -105,7 +110,7 @@ impl TarIndex {
 
 struct IndexQuery<'a> {
     conn: &'a Connection,
-    archive_id: u64,
+    tarball_path: &'a str,
 }
 
 impl IndexQuery<'_> {
@@ -115,9 +120,9 @@ impl IndexQuery<'_> {
             .conn
             .query_row(
                 "SELECT ordinal, path, header_offset, data_offset, size, entry_type
-                 FROM indexed_tar_entries WHERE archive_id = ? AND path = ?
+                 FROM indexed_tar_entries WHERE tarball_path = ? AND path = ?
                  ORDER BY ordinal DESC LIMIT 1",
-                params![self.archive_id, path],
+                params![self.tarball_path, path],
                 |row| entry(row, row.get(0)?),
             )
             .optional()?)
@@ -133,14 +138,14 @@ impl IndexQuery<'_> {
         let sql = format!(
             "SELECT e.ordinal, e.path, e.header_offset, e.data_offset, e.size, e.entry_type
              FROM unnest([{placeholders}]) WITH ORDINALITY AS r(path, pos)
-             LEFT JOIN indexed_tar_entries e ON e.archive_id = ? AND e.path = r.path
+             LEFT JOIN indexed_tar_entries e ON e.tarball_path = ? AND e.path = r.path
              QUALIFY row_number() OVER (PARTITION BY r.pos ORDER BY e.ordinal DESC) = 1
              ORDER BY r.pos"
         );
         let args = paths
             .iter()
             .map(|p| p as &dyn ToSql)
-            .chain(std::iter::once(&self.archive_id as &dyn ToSql));
+            .chain(std::iter::once(&self.tarball_path as &dyn ToSql));
         let mut stmt = self.conn.prepare(&sql)?;
         let rows = stmt.query_map(params_from_iter(args), |row| {
             row.get::<_, Option<u64>>(0)?
@@ -154,10 +159,10 @@ impl IndexQuery<'_> {
     fn list_prefix(&self, prefix: &str) -> Result<Vec<TarEntry>> {
         let mut stmt = self.conn.prepare(
             "SELECT ordinal, path, header_offset, data_offset, size, entry_type
-             FROM indexed_tar_entries WHERE archive_id = ? AND starts_with(path, ?)
+             FROM indexed_tar_entries WHERE tarball_path = ? AND starts_with(path, ?)
              ORDER BY ordinal",
         )?;
-        let rows = stmt.query_map(params![self.archive_id, prefix], |row| {
+        let rows = stmt.query_map(params![self.tarball_path, prefix], |row| {
             entry(row, row.get(0)?)
         })?;
         Ok(rows.collect::<duckdb::Result<_>>()?)

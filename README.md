@@ -75,7 +75,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 Run with the repository's `testdata/` in the working directory. The first
 run creates `index.duckdb`. Subsequent runs check the object for changes. For a
 read-only application, open the existing database and construct `TarReader`
-directly. Only import needs `duck_schema`.
+directly after applying any pending migrations. Only initialization and migration need `duck_schema`.
 
 ### Multiple TARs in one database
 
@@ -228,16 +228,20 @@ retained idle connections independently of range concurrency.
 
 [Archive rows](migrations/archives/001_up.sql) store the unique object path,
 size, ETag and modification time in UTC microseconds when available.
-[Entry rows](migrations/entries/001_up.sql) use `(archive_id, ordinal)` as
-their primary key so duplicate member names survive import.
+[Entry rows](migrations/entries/002_up.sql) use `(tarball_path, ordinal)` as
+their primary key. The operator-relative `tarball_path` references
+`indexed_tar_archives.path`. The member name in `path` may repeat within a TAR.
+
+For an existing index, run `indexed_tar::schema::initialize(&conn).await?`
+once before opening read-only clients. `TarImporter::new` also runs this migration.
+It rebuilds the entries table from the existing index without accessing TARs.
+Allow disk space for a second copy of the entries during migration.
 
 ```sql
-SELECT a.path AS archive, e.ordinal, e.path, e.header_offset,
-       e.data_offset, e.size, e.entry_type
-FROM indexed_tar_archives AS a
-JOIN indexed_tar_entries AS e USING (archive_id)
-WHERE a.path = 'webdataset.tar'
-ORDER BY e.ordinal;
+SELECT tarball_path, ordinal, path, header_offset, data_offset, size, entry_type
+FROM indexed_tar_entries
+WHERE tarball_path = 'webdataset.tar'
+ORDER BY ordinal;
 ```
 
 ## Format and consistency limits

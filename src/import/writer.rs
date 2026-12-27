@@ -55,8 +55,8 @@ pub(super) fn insert_index(
 ) -> Result<u64> {
     if replace {
         tx.execute(
-            "DELETE FROM indexed_tar_entries WHERE archive_id = ?",
-            [archive.archive_id],
+            "DELETE FROM indexed_tar_entries WHERE tarball_path = ?",
+            [&archive.path],
         )?;
         tx.execute(
             "UPDATE indexed_tar_archives SET size = ?, etag = ?, last_modified_us = ?
@@ -84,7 +84,7 @@ pub(super) fn insert_index(
     let mut appender = ArrowAppender::new(tx, "indexed_tar_entries")?;
     let mut batch = EntryBatchBuilder::default();
     let count = super::scan_with_size(reader, archive.size, |entry| {
-        batch.append(archive.archive_id, entry);
+        batch.append(&archive.path, entry);
         if batch.len() == BATCH_SIZE {
             appender.append_batch(batch.finish()?)?;
         }
@@ -99,7 +99,7 @@ pub(super) fn insert_index(
 
 #[derive(Default)]
 struct EntryBatchBuilder {
-    archive_id: UInt64Builder,
+    tarball_path: StringBuilder,
     ordinal: UInt64Builder,
     path: StringBuilder,
     header_offset: UInt64Builder,
@@ -113,8 +113,8 @@ impl EntryBatchBuilder {
         self.ordinal.len()
     }
 
-    fn append(&mut self, archive_id: u64, entry: TarEntry) {
-        self.archive_id.append_value(archive_id);
+    fn append(&mut self, tarball_path: &str, entry: TarEntry) {
+        self.tarball_path.append_value(tarball_path);
         self.ordinal.append_value(entry.ordinal);
         self.path.append_value(entry.path);
         self.header_offset.append_value(entry.header_offset);
@@ -126,7 +126,10 @@ impl EntryBatchBuilder {
     // DuckDB appends by position. Keep columns in migration order.
     fn finish(&mut self) -> Result<RecordBatch> {
         Ok(RecordBatch::try_from_iter([
-            ("archive_id", Arc::new(self.archive_id.finish()) as ArrayRef),
+            (
+                "tarball_path",
+                Arc::new(self.tarball_path.finish()) as ArrayRef,
+            ),
             ("ordinal", Arc::new(self.ordinal.finish())),
             ("path", Arc::new(self.path.finish())),
             ("header_offset", Arc::new(self.header_offset.finish())),

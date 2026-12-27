@@ -103,10 +103,10 @@ impl IndexQuery<'_> {
             r"SELECT ordinal, path, header_offset, data_offset, size, entry_type,
                      regexp_extract(path, '^((?:.*/)?[^./]+)\.([^/]+)$', 1) AS sample_key
               FROM indexed_tar_entries
-              WHERE archive_id = ? AND sample_key <> '' AND sample_key IN ({placeholders})
+              WHERE tarball_path = ? AND sample_key <> '' AND sample_key IN ({placeholders})
               ORDER BY ordinal"
         );
-        let args = std::iter::once(&self.archive_id as &dyn ToSql)
+        let args = std::iter::once(&self.tarball_path as &dyn ToSql)
             .chain(keys.iter().map(|key| key as &dyn ToSql));
         let mut stmt = self.conn.prepare(&sql)?;
         let mut rows = stmt.query(params_from_iter(args))?;

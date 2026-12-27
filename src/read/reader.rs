@@ -148,7 +148,7 @@ impl TarReader {
                     .ok_or(Error::NotIndexed(name))?;
                 let index = IndexQuery {
                     conn: &tx,
-                    archive_id: archive.archive_id,
+                    tarball_path: &archive.path,
                 };
                 let result = query(&index, &keys)?;
                 tx.commit()?;

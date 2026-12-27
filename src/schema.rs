@@ -32,10 +32,16 @@ fn migrate_tables(conn: &Connection) -> Result<()> {
     migrate(
         conn,
         "indexed_tar_entries",
-        &[Migration {
-            roll_forward: include_str!("../migrations/entries/001_up.sql"),
-            rollback: include_str!("../migrations/entries/001_down.sql"),
-        }],
+        &[
+            Migration {
+                roll_forward: include_str!("../migrations/entries/001_up.sql"),
+                rollback: include_str!("../migrations/entries/001_down.sql"),
+            },
+            Migration {
+                roll_forward: include_str!("../migrations/entries/002_up.sql"),
+                rollback: include_str!("../migrations/entries/002_down.sql"),
+            },
+        ],
     )?;
     Ok(())
 }
