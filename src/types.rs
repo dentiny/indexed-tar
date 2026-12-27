@@ -1,6 +1,7 @@
 use std::ops::Range;
 
 use duckdb_session_wrapper::duckdb::{self, Connection, OptionalExt};
+use jiff::Timestamp;
 
 use crate::{Error, Result};
 
@@ -12,14 +13,18 @@ pub struct Archive {
     /// Full object length in bytes.
     pub size: u64,
     pub etag: Option<String>,
-    /// UTC microseconds since the Unix epoch.
-    pub last_modified_us: Option<i64>,
+    /// Object modification time, stored at microsecond precision in DuckDB.
+    pub last_modified: Option<Timestamp>,
 }
 
 impl Archive {
+    pub(crate) fn modified_micros(&self) -> Option<i64> {
+        self.last_modified.map(|ts| ts.as_microsecond())
+    }
+
     pub(crate) fn lookup(conn: &Connection, path: &str) -> duckdb::Result<Option<Self>> {
         conn.prepare_cached(
-            "SELECT archive_id, path, size, etag, last_modified_us
+            "SELECT archive_id, path, size, etag, epoch_us(last_modified)
              FROM indexed_tar_archives WHERE path = ?",
         )?
         .query_row([path], Self::from_row)
@@ -32,7 +37,17 @@ impl Archive {
             path: row.get(1)?,
             size: row.get(2)?,
             etag: row.get(3)?,
-            last_modified_us: row.get(4)?,
+            last_modified: row
+                .get::<_, Option<i64>>(4)?
+                .map(Timestamp::from_microsecond)
+                .transpose()
+                .map_err(|err| {
+                    duckdb::Error::FromSqlConversionFailure(
+                        4,
+                        duckdb::types::Type::BigInt,
+                        Box::new(err),
+                    )
+                })?,
         })
     }
 }

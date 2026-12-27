@@ -15,6 +15,7 @@ s3 = ["opendal/default", "opendal/services-s3"]
 bytes = "1"
 duckdb-session-wrapper = { version = "0.2.2", features = ["appender-arrow"] }
 futures = "0.3"
+jiff = "1"
 opendal = { version = "0.60", default-features = false, features = ["executors-tokio", "services-fs"] }
 tar = { version = "0.4", default-features = false }
 thiserror = "2"

@@ -205,7 +205,7 @@ impl TarReader {
                 .etag
                 .as_deref()
                 .is_some_and(|tag| Some(tag) != meta.etag())
-            || archive.last_modified_us.is_some_and(|ts| {
+            || archive.modified_micros().is_some_and(|ts| {
                 Some(ts)
                     != meta
                         .last_modified()

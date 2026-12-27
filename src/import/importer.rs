@@ -102,13 +102,15 @@ impl TarImporter {
             path,
             size: meta.content_length(),
             etag: meta.etag().map(str::to_owned),
-            last_modified_us: meta
-                .last_modified()
-                .map(|t| t.into_inner().as_microsecond()),
+            last_modified: meta.last_modified().map(|t| t.into_inner()),
         };
         if mode == ImportMode::RefreshIfChanged
-            && previous.as_ref() == Some(&archive)
-            && (archive.etag.is_some() || archive.last_modified_us.is_some())
+            && previous.as_ref().is_some_and(|old| {
+                old.size == archive.size
+                    && old.etag == archive.etag
+                    && old.modified_micros() == archive.modified_micros()
+            })
+            && (archive.etag.is_some() || archive.last_modified.is_some())
         {
             return Ok(None);
         }

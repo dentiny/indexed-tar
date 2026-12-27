@@ -1151,6 +1151,7 @@ dependencies = [
  "bytes",
  "duckdb-session-wrapper",
  "futures",
+ "jiff",
  "opendal",
  "tar",
  "tempfile",

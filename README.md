@@ -227,7 +227,7 @@ retained idle connections independently of range concurrency.
 ## Inspect the index
 
 [Archive rows](migrations/archives/001_up.sql) store the unique object path,
-size, ETag and modification time in UTC microseconds when available.
+size, ETag and optional `last_modified` instant (`TIMESTAMPTZ` with microsecond precision).
 [Entry rows](migrations/entries/001_up.sql) use `(tarball_path, ordinal)` as
 their primary key. The operator-relative `tarball_path` references
 `indexed_tar_archives.path`. The member name in `path` may repeat within a TAR.
