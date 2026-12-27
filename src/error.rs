@@ -2,6 +2,9 @@
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum Error {
+    #[error("could not prepare migration files: {0}")]
+    MigrationIo(#[from] std::io::Error),
+
     #[error("DuckDB session error: {0}")]
     Session(#[from] duckdb_session_wrapper::Error),
 

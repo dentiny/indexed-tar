@@ -6,8 +6,8 @@ fn reopen_preserves_duplicate_names_and_archive_order() -> Result<(), Box<dyn st
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("indexed_tar.duckdb");
     {
-        let mut conn = Connection::open(&path)?;
-        schema::initialize(&mut conn)?;
+        let conn = Connection::open(&path)?;
+        schema::initialize(&conn)?;
         conn.execute_batch(
             "INSERT INTO indexed_tar_archives VALUES
              (1, 'a.tar', 4096, NULL, NULL), (2, 'b.tar', 4096, 'tag', 123);
@@ -17,8 +17,8 @@ fn reopen_preserves_duplicate_names_and_archive_order() -> Result<(), Box<dyn st
              (1, 0, 'a.jpg', 0, 512, 2, 48);",
         )?;
     }
-    let mut conn = Connection::open(path)?;
-    schema::initialize(&mut conn)?;
+    let conn = Connection::open(path)?;
+    schema::initialize(&conn)?;
     let mut stmt = conn.prepare(
         "SELECT data_offset FROM indexed_tar_entries
          WHERE archive_id = ? AND path = ? ORDER BY ordinal",
@@ -32,8 +32,8 @@ fn reopen_preserves_duplicate_names_and_archive_order() -> Result<(), Box<dyn st
 
 #[test]
 fn rejects_duplicate_ordinals_and_unknown_archives() -> indexed_tar::Result<()> {
-    let mut conn = Connection::open_in_memory()?;
-    schema::initialize(&mut conn)?;
+    let conn = Connection::open_in_memory()?;
+    schema::initialize(&conn)?;
     conn.execute_batch("INSERT INTO indexed_tar_archives VALUES (1, 'a.tar', 4096, NULL, NULL)")?;
     let sql = "INSERT INTO indexed_tar_entries VALUES (?, 0, 'a', 0, 512, 0, 48)";
     conn.execute(sql, [1])?;
@@ -43,18 +43,37 @@ fn rejects_duplicate_ordinals_and_unknown_archives() -> indexed_tar::Result<()> 
 }
 
 #[test]
-fn initialization_can_retry_after_fixing_an_invalid_parent_table() -> indexed_tar::Result<()> {
-    let mut conn = Connection::open_in_memory()?;
-    conn.execute_batch("CREATE TABLE indexed_tar_archives (other INT)")?;
-    assert!(schema::initialize(&mut conn).is_err());
-    let tables: i64 = conn.query_row(
-        "SELECT count(*) FROM information_schema.tables WHERE table_schema = 'main'",
+fn retry_resumes_after_a_failed_second_migration() -> indexed_tar::Result<()> {
+    let conn = Connection::open_in_memory()?;
+    conn.execute_batch("CREATE TABLE indexed_tar_entries (other INT)")?;
+    assert!(schema::initialize(&conn).is_err());
+    conn.execute_batch(
+        "INSERT INTO indexed_tar_archives VALUES (1, 'a.tar', 4096, NULL, NULL);
+                        DROP TABLE indexed_tar_entries;",
+    )?;
+    schema::initialize(&conn)?;
+    conn.execute_batch("INSERT INTO indexed_tar_entries VALUES (1, 0, 'a', 0, 512, 0, 48)")?;
+    Ok(())
+}
+
+#[test]
+fn file_migrations_support_rollback_after_staging_files_are_gone() -> indexed_tar::Result<()> {
+    let conn = Connection::open_in_memory()?;
+    schema::initialize(&conn)?;
+    let files: i64 = conn.query_row(
+        "SELECT count(*) FROM _duck_schema.table_versions
+         WHERE roll_forward_source IS NOT NULL AND rollback_source IS NOT NULL",
         [],
         |row| row.get(0),
     )?;
-    assert_eq!(tables, 1);
-    conn.execute_batch("DROP TABLE indexed_tar_archives")?;
-    schema::initialize(&mut conn)
+    assert_eq!(files, 2);
+    conn.execute_batch(
+        "CALL duck_schema_rollback('indexed_tar_entries');
+                        CALL duck_schema_rollback('indexed_tar_archives');",
+    )?;
+    schema::initialize(&conn)?;
+    conn.execute_batch("SELECT * FROM indexed_tar_entries")?;
+    Ok(())
 }
 
 #[test]
