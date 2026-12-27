@@ -228,16 +228,15 @@ retained idle connections independently of range concurrency.
 
 [Archive rows](migrations/archives/001_up.sql) store the unique object path,
 size, ETag and modification time in UTC microseconds when available.
-[Entry rows](migrations/entries/001_up.sql) use `(archive_id, ordinal)` as
-their primary key so duplicate member names survive import.
+[Entry rows](migrations/entries/001_up.sql) use `(tarball_path, ordinal)` as
+their primary key. The operator-relative `tarball_path` references
+`indexed_tar_archives.path`. The member name in `path` may repeat within a TAR.
 
 ```sql
-SELECT a.path AS archive, e.ordinal, e.path, e.header_offset,
-       e.data_offset, e.size, e.entry_type
-FROM indexed_tar_archives AS a
-JOIN indexed_tar_entries AS e USING (archive_id)
-WHERE a.path = 'webdataset.tar'
-ORDER BY e.ordinal;
+SELECT tarball_path, ordinal, path, header_offset, data_offset, size, entry_type
+FROM indexed_tar_entries
+WHERE tarball_path = 'webdataset.tar'
+ORDER BY ordinal;
 ```
 
 ## Format and consistency limits
