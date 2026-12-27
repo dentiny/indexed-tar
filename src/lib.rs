@@ -3,6 +3,8 @@
 pub mod import;
 pub mod read;
 
+mod database;
+pub use database::Database;
 mod error;
 pub mod schema;
 mod types;

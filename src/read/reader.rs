@@ -1,13 +1,12 @@
 use std::{num::NonZeroUsize, sync::Arc};
 
 use bytes::{Bytes, BytesMut};
-use duckdb_session_wrapper::{ConnectionPool, ManagedConnection};
+use duckdb_session_wrapper::ConnectionPool;
 use futures::{StreamExt, TryStreamExt, stream};
 use opendal::Operator;
-use tokio::task::spawn_blocking;
 
-use super::{RangePlanner, ReadRange, TarIndex};
-use crate::{Archive, Error, Result, TarEntry};
+use super::{IndexQuery, RangePlanner, ReadRange};
+use crate::{Archive, Database, Error, Result, TarEntry};
 
 /// Reusable limits for a reader's range requests.
 #[derive(Clone, Copy, Debug)]
@@ -31,23 +30,23 @@ impl Default for ReaderConfig {
 #[derive(Clone)]
 pub struct TarReader {
     operator: Operator,
-    pool: Arc<ConnectionPool>,
+    db: Database,
     config: ReaderConfig,
 }
 
 impl TarReader {
-    /// Create a reader with a new DuckDB connection pool and default read limits.
-    pub fn new(operator: Operator, conn: ManagedConnection) -> Self {
-        Self::from_pool(operator, Arc::new(ConnectionPool::new(conn)))
+    /// Use an async database handle or an existing managed connection.
+    pub fn new(operator: Operator, db: impl Into<Database>) -> Self {
+        Self {
+            operator,
+            db: db.into(),
+            config: ReaderConfig::default(),
+        }
     }
 
     /// Share an existing DuckDB pool while keeping read limits local to this reader.
     pub fn from_pool(operator: Operator, pool: Arc<ConnectionPool>) -> Self {
-        Self {
-            operator,
-            pool,
-            config: ReaderConfig::default(),
-        }
+        Self::new(operator, pool)
     }
 
     /// Replace all read limits with the supplied configuration.
@@ -89,23 +88,25 @@ impl TarReader {
         &self,
         archive: &str,
         keys: &[&str],
-        query: impl FnOnce(&TarIndex<'_>, &[&str]) -> Result<T> + Send + 'static,
+        query: impl FnOnce(&IndexQuery<'_>, &[String]) -> Result<T> + Send + 'static,
     ) -> Result<(Archive, T)> {
-        let pool = self.pool.clone();
         let name = archive.to_owned();
         let keys: Vec<_> = keys.iter().map(|key| key.to_string()).collect();
-        spawn_blocking(move || {
-            // Keep object identity and member offsets in the same refresh snapshot.
-            let mut conn = pool.get()?;
-            let tx = conn.transaction()?;
-            let index = TarIndex::open(&tx, &name)?.ok_or(Error::NotIndexed(name))?;
-            let keys: Vec<_> = keys.iter().map(String::as_str).collect();
-            let result = query(&index, &keys)?;
-            let archive = index.archive;
-            tx.commit()?;
-            Ok((archive, result))
-        })
-        .await?
+        self.db
+            .run(move |conn| {
+                // Keep object identity and member offsets in the same refresh snapshot.
+                let tx = conn.transaction()?;
+                let archive = Archive::lookup(&tx, &opendal::raw::normalize_path(&name))?
+                    .ok_or(Error::NotIndexed(name))?;
+                let index = IndexQuery {
+                    conn: &tx,
+                    archive_id: archive.archive_id,
+                };
+                let result = query(&index, &keys)?;
+                tx.commit()?;
+                Ok((archive, result))
+            })
+            .await
     }
 
     pub(super) async fn read_entries(

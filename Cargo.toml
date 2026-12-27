@@ -15,10 +15,11 @@ s3 = ["opendal/default", "opendal/services-s3"]
 bytes = "1"
 duckdb-session-wrapper = { version = "0.2.2", features = ["appender-arrow"] }
 futures = "0.3"
-opendal = { version = "0.60", default-features = false, features = ["blocking", "executors-tokio", "services-fs"] }
+opendal = { version = "0.60", default-features = false, features = ["executors-tokio", "services-fs"] }
 tar = { version = "0.4", default-features = false }
 thiserror = "2"
-tokio = { version = "1", features = ["rt", "sync"] }
+tokio = { version = "1", features = ["rt", "sync", "io-util"] }
+tokio-util = { version = "0.7", features = ["compat", "io-util"] }
 tracing = "0.1"
 
 [dev-dependencies]

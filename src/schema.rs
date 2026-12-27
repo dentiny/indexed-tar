@@ -4,13 +4,17 @@ use duckdb_session_wrapper::{
     ExtensionSpec, Migration, duckdb::Connection, load_extension_if_needed, migrate,
 };
 
-use crate::Result;
+use crate::{Database, Result};
 
 /// Apply pending migrations in foreign-key order, outside any caller transaction.
 ///
 /// Preload `duck_schema` for offline use. Otherwise the wrapper force-installs
 /// and loads it from the community repository.
-pub fn initialize(conn: &Connection) -> Result<()> {
+pub async fn initialize(db: &Database) -> Result<()> {
+    db.run(|conn| migrate_tables(conn)).await
+}
+
+fn migrate_tables(conn: &Connection) -> Result<()> {
     load_extension_if_needed(conn, &ExtensionSpec::community("duck_schema"))?;
     migrate(
         conn,

@@ -1,11 +1,11 @@
 use std::sync::Arc;
 
-use duckdb_session_wrapper::ManagedConnection;
 use futures::TryStreamExt;
-use opendal::{Operator, blocking, options::ReaderOptions};
-use tokio::{sync::Mutex, task::spawn_blocking};
+use opendal::{Operator, options::ReaderOptions};
+use tokio::sync::{Mutex, oneshot};
+use tokio_util::{compat::FuturesAsyncReadCompatExt, io::SyncIoBridge};
 
-use crate::{Archive, Error, Result, schema};
+use crate::{Archive, Database, Error, Result, schema};
 
 /// Policy for paths that are already indexed. New paths are always imported.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -37,22 +37,22 @@ pub struct ImportSummary {
 /// an import future does not cancel an already running blocking write.
 pub struct TarImporter {
     operator: Operator,
-    conn: Arc<Mutex<ManagedConnection>>,
+    db: Database,
+    writer: Arc<Mutex<()>>,
     mode: ImportMode,
 }
 
 impl TarImporter {
     /// Initialize the index on a blocking thread. Preload `duck_schema` for offline use.
-    pub async fn new(operator: Operator, conn: ManagedConnection) -> Result<Self> {
-        spawn_blocking(move || {
-            schema::initialize(&conn)?;
-            Ok(Self {
-                operator,
-                conn: Arc::new(Mutex::new(conn)),
-                mode: ImportMode::default(),
-            })
+    pub async fn new(operator: Operator, db: impl Into<Database>) -> Result<Self> {
+        let db = db.into();
+        schema::initialize(&db).await?;
+        Ok(Self {
+            operator,
+            db,
+            writer: Arc::default(),
+            mode: ImportMode::default(),
         })
-        .await?
     }
 
     /// Configure duplicate handling for import, import_many and import_prefix.
@@ -76,58 +76,81 @@ impl TarImporter {
     }
 
     async fn run(&self, path: &str, mode: ImportMode) -> Result<Option<u64>> {
-        let mut conn = self.conn.clone().lock_owned().await;
-        let operator = blocking::Operator::new(self.operator.clone())?;
+        let guard = self.writer.clone().lock_owned().await;
         let path = opendal::raw::normalize_path(path);
-        spawn_blocking(move || {
-            let previous = Archive::lookup(&conn, &path)?;
-            if previous.is_some() {
-                match mode {
-                    ImportMode::Create => return Err(Error::AlreadyIndexed(path)),
-                    ImportMode::SkipExisting => return Ok(None),
-                    ImportMode::RefreshIfChanged | ImportMode::Replace => {}
-                }
-            }
-            let meta = operator.stat(&path)?;
-            let archive = Archive {
-                archive_id: match &previous {
+        let (path, previous, archive_id) = self
+            .db
+            .run(move |conn| {
+                let previous = Archive::lookup(conn, &path)?;
+                let archive_id = match &previous {
                     Some(old) => old.archive_id,
                     None => conn.query_row(
                         "SELECT coalesce(max(archive_id), 0) + 1 FROM indexed_tar_archives",
                         [],
                         |row| row.get(0),
                     )?,
-                },
-                path,
-                size: meta.content_length(),
-                etag: meta.etag().map(str::to_owned),
-                last_modified_us: meta
-                    .last_modified()
-                    .map(|t| t.into_inner().as_microsecond()),
-            };
-            if mode == ImportMode::RefreshIfChanged
-                && previous.as_ref() == Some(&archive)
-                && (archive.etag.is_some() || archive.last_modified_us.is_some())
-            {
-                return Ok(None);
+                };
+                Ok((path, previous, archive_id))
+            })
+            .await?;
+        if previous.is_some() {
+            match mode {
+                ImportMode::Create => return Err(Error::AlreadyIndexed(path)),
+                ImportMode::SkipExisting => return Ok(None),
+                ImportMode::RefreshIfChanged | ImportMode::Replace => {}
             }
+        }
+        let meta = self.operator.stat(&path).await?;
+        let archive = Archive {
+            archive_id,
+            path,
+            size: meta.content_length(),
+            etag: meta.etag().map(str::to_owned),
+            last_modified_us: meta
+                .last_modified()
+                .map(|t| t.into_inner().as_microsecond()),
+        };
+        if mode == ImportMode::RefreshIfChanged
+            && previous.as_ref() == Some(&archive)
+            && (archive.etag.is_some() || archive.last_modified_us.is_some())
+        {
+            return Ok(None);
+        }
 
-            let mut options = ReaderOptions {
-                chunk: Some(64 * 1024),
-                ..Default::default()
-            };
-            if operator.info().capability().read_with_if_match() {
-                options.if_match = archive.etag.clone();
+        let mut options = ReaderOptions {
+            chunk: Some(64 * 1024),
+            ..Default::default()
+        };
+        if self.operator.info().capability().read_with_if_match() {
+            options.if_match = archive.etag.clone();
+        }
+        let conditional = options.if_match.is_some();
+        let reader = self
+            .operator
+            .reader_options(&archive.path, options)
+            .await?
+            .into_futures_async_read(0..archive.size)
+            .await?
+            .compat();
+        let reader = SyncIoBridge::new(reader);
+        // Keep the transaction on its worker. Only request a final async stat
+        // after scanning, and roll back if verification fails or is cancelled.
+        let (check, request) = oneshot::channel::<String>();
+        let (reply, result) = oneshot::channel();
+        let verify = async {
+            if let Ok(path) = request.await {
+                let _ = reply.send(self.operator.stat(&path).await);
             }
-            let conditional = options.if_match.is_some();
-            let reader = operator
-                .reader_options(&archive.path, options)?
-                .into_std_read(0..archive.size)?;
+        };
+        let write = self.db.run(move |conn| {
+            let _guard = guard;
             let tx = conn.transaction()?;
-            let replace = previous.is_some();
-            let count = super::writer::insert_index(&tx, &archive, reader, replace)?;
+            let count = super::writer::insert_index(&tx, &archive, reader, previous.is_some())?;
             if !conditional {
-                let after = operator.stat(&archive.path)?;
+                let _ = check.send(archive.path.clone());
+                let after = result
+                    .blocking_recv()
+                    .map_err(|_| std::io::Error::from(std::io::ErrorKind::Interrupted))??;
                 if after.content_length() != meta.content_length()
                     || after.etag() != meta.etag()
                     || after.last_modified() != meta.last_modified()
@@ -137,8 +160,9 @@ impl TarImporter {
             }
             tx.commit()?;
             Ok(Some(count))
-        })
-        .await?
+        });
+        let (result, ()) = futures::join!(write, verify);
+        result
     }
 
     /// Import in order and return per-archive member counts. Stop at the first error.

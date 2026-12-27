@@ -17,12 +17,13 @@ use crate::{Error, Result, TarEntry};
 ///
 /// The callback may run before a later error is discovered. Commit any staged
 /// index rows only after the entire scan succeeds.
-pub fn scan<R: Read + Seek>(
+pub async fn scan<R: tokio::io::AsyncRead + tokio::io::AsyncSeek + Unpin + Send + 'static>(
     mut reader: R,
-    visit: impl FnMut(TarEntry) -> Result<()>,
+    visit: impl FnMut(TarEntry) -> Result<()> + Send + 'static,
 ) -> Result<u64> {
-    let size = reader.seek(SeekFrom::End(0))?;
-    scan_with_size(reader, size, visit)
+    let size = tokio::io::AsyncSeekExt::seek(&mut reader, SeekFrom::End(0)).await?;
+    let reader = tokio_util::io::SyncIoBridge::new(reader);
+    tokio::task::spawn_blocking(move || scan_with_size(reader, size, visit)).await?
 }
 
 fn scan_with_size(

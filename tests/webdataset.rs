@@ -1,5 +1,6 @@
-use duckdb_session_wrapper::ManagedConnection;
-use indexed_tar::{import::TarImporter, read::TarReader};
+mod common;
+use duckdb_session_wrapper::DatabaseTarget;
+use indexed_tar::{Database, import::TarImporter, read::TarReader};
 use opendal::{Operator, services::Memory};
 
 #[tokio::test]
@@ -10,9 +11,8 @@ async fn read_and_project_samples() -> indexed_tar::Result<()> {
         include_bytes!("../testdata/webdataset.tar").as_slice(),
     )
     .await?;
-    let conn = ManagedConnection::open_in_memory(&Default::default())?;
-    conn.execute_batch("LOAD duck_schema")?;
-    TarImporter::new(op.clone(), conn.try_clone()?)
+    let conn = Database::open(DatabaseTarget::InMemory, common::options()).await?;
+    TarImporter::new(op.clone(), conn.clone())
         .await?
         .import("wds.tar")
         .await?;
