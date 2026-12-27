@@ -2,6 +2,12 @@
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum Error {
+    #[error("TAR scan failed: {0}")]
+    Tar(#[from] std::io::Error),
+
+    #[error("unsupported TAR input: {0}")]
+    UnsupportedTar(&'static str),
+
     #[error("DuckDB session error: {0}")]
     Session(#[from] duckdb_session_wrapper::Error),
 
