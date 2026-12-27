@@ -1,6 +1,8 @@
 //! Scan TAR archives and store member metadata in DuckDB.
 
+mod importer;
 mod writer;
+pub use importer::TarImporter;
 pub use writer::write_index;
 
 use std::io::{ErrorKind, Read, Seek, SeekFrom};
