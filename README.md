@@ -1,0 +1,182 @@
+# indexed-tar
+
+Read individual files and WebDataset samples from uncompressed TAR archives
+on local disk or object storage. Import each archive once into a DuckDB index.
+Later reads look up byte offsets and fetch ranges through Apache OpenDAL.
+The archive stays in place.
+
+```rust
+let image = reader.read("train.tar", "001.jpg").await?;
+let files = reader.read_many("train.tar", &["002.jpg", "001.json"]).await?;
+let samples = reader.read_sample_fields("train.tar", &["001", "002"], &["jpg", "json"]).await?;
+```
+
+## Quick start
+
+From a checkout, use Rust with edition 2024 support and a DuckDB library
+discoverable by the linker. Set `DUCKDB_LIB_DIR` to the directory containing
+the library if needed. Alternatively, add `--features bundled` to Cargo commands
+to compile DuckDB from source with a C++ toolchain.
+
+`TarImporter::new` automatically force-installs and loads the
+[duck_schema](https://github.com/dentiny/duckdb_schema_management) community
+extension unless it is already loaded. The examples require network access.
+
+```sh
+cargo run --locked --example local
+```
+
+The [local example](examples/local.rs) imports both archives in
+[testdata](testdata), closes the writer, and reopens the index. It prints
+`Members per archive: [3, 5]` and `Last member named a: last`. The batch read
+returns `only`, a missing member, and `other`, in that order. The temporary
+index is removed when the example exits.
+
+## Keep an index between runs
+
+Use a stable database path and the same OpenDAL root for every access.
+The index stores paths relative to that root. In a separate Rust project,
+use a local checkout as a path dependency.
+
+```toml
+[dependencies]
+indexed-tar = { path = "../indexed-tar" }
+duckdb-session-wrapper = "0.2.2"
+opendal = { version = "0.60", default-features = false, features = ["services-fs"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+```
+
+```rust
+use duckdb_session_wrapper::ManagedConnection;
+use indexed_tar::{import::TarImporter, read::{TarIndex, TarReader}};
+use opendal::{Operator, services::Fs};
+
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let root = std::fs::canonicalize("testdata")?;
+    let op = Operator::new(Fs::default().root(root.to_str().ok_or("non-UTF-8 root")?))?;
+    let conn = ManagedConnection::open_local("index.duckdb", &Default::default())?;
+    let importer = TarImporter::new(op.clone(), conn.try_clone()?).await?;
+    let archive = "webdataset.tar";
+    if TarIndex::open(&conn, archive)?.is_none() {
+        importer.import(archive).await?;
+    }
+
+    let reader = TarReader::new(op, conn);
+    if let Some(bytes) = reader.read(archive, "001.txt").await? {
+        println!("{}", std::str::from_utf8(&bytes)?);
+    }
+    Ok(())
+}
+```
+
+Run with the repository's `testdata/` in the working directory. The first
+run creates `index.duckdb`. Subsequent runs reuse the indexed path. For a
+read-only application, open the existing database and construct `TarReader`
+directly. Only import needs `duck_schema`.
+
+Use one writer per database. `import_many(&["a.tar", "b.tar"])` returns
+member counts in input order. Each archive commits independently. A duplicate
+path or failed scan stops the call and leaves earlier commits intact.
+
+### Offline use
+
+Install `duck_schema` for your DuckDB runtime version and platform before
+going offline. Configure the import connection with
+`ConnectionOptions::default().with_extension(ExtensionSpec::load_only("duck_schema"))`
+to preload it without a download. Integration tests also expect the extension
+to be installed locally.
+
+## S3 and Alibaba Cloud OSS
+
+The [object store example](examples/object_store.rs) uses the `s3` feature,
+including OSS through its S3-compatible endpoint. Configure credentials for
+the chosen provider through OpenDAL's S3 credential chain. For OSS, use
+a dedicated environment with the RAM credentials mapped to
+`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and, for temporary credentials,
+`AWS_SESSION_TOKEN`. Pass an object key relative to the bucket.
+
+```sh
+cargo run --locked --features s3 --example object_store -- s3 my-bucket us-west-2 train/a.tar 001.jpg
+cargo run --locked --features s3 --example object_store -- oss my-bucket cn-hangzhou train/a.tar 001.jpg
+```
+
+The example reads object metadata and ranges, builds an in-memory index on
+each run, and prints the member size. For repeated reads, use the persistent
+index pattern above with the object store operator.
+
+## Lookup and sample semantics
+
+| Operation | Result |
+| --- | --- |
+| `TarIndex::open(&conn, path)` | Synchronous metadata access, or `None` for an unknown archive |
+| `get`, `get_many` | Last occurrence of each exact member path |
+| `list`, `list_prefix` | All occurrences in archive order, with literal prefix matching |
+| `read`, `read_many` | Raw `Bytes` for files. Missing members return `None`. Empty files return `Some` with zero bytes |
+| `read_samples` | All fields grouped by sample key |
+| `read_sample_fields` | Only the requested fields, without a leading dot |
+
+Batch reads preserve request order and repetitions. An unindexed archive
+returns `Error::NotIndexed`. File reads reject links and other non-file entries.
+
+WebDataset keys split at the first dot in the basename. For example,
+`train.v1/001.meta.JSON` has key `train.v1/001` and field `meta.json`.
+Fields use ASCII lowercase. The last matching field wins. Missing samples
+return `None`. A known sample with no matching fields has an empty field map.
+Sample lookup extracts keys from indexed paths at query time, which can
+scan the archive's metadata.
+
+## Tune range reads
+
+```rust
+use indexed_tar::read::{RangePlanner, ReaderConfig};
+
+let reader = reader.with_config(ReaderConfig {
+    concurrency: 4.try_into()?,
+    planner: RangePlanner {
+        max_gap_bytes: 64 * 1024,
+        max_range_bytes: (4 * 1024 * 1024).try_into()?,
+    },
+});
+```
+
+| Setting | Default | Trade-off |
+| --- | ---: | --- |
+| `concurrency` | 8 | More in-flight reads per call can hide latency and use more memory |
+| `max_gap_bytes` | 256 KiB | Larger gaps can save requests at the cost of extra bytes |
+| `max_range_bytes` | 8 MiB | Larger windows reduce splitting. The limit includes gaps |
+
+The reader returns the entire batch in memory. Limit the number of requested
+members when payloads are large. To reuse a configured DuckDB pool, pass an
+`Arc<ConnectionPool>` to `TarReader::from_pool`. Pool `max_idle` controls
+retained idle connections independently of range concurrency.
+
+## Inspect the index
+
+[Archive rows](migrations/archives/001_up.sql) store the unique object path,
+size, ETag and modification time in UTC microseconds when available.
+[Entry rows](migrations/entries/001_up.sql) use `(archive_id, ordinal)` as
+their primary key so duplicate member names survive import.
+
+```sql
+SELECT a.path AS archive, e.ordinal, e.path, e.header_offset,
+       e.data_offset, e.size, e.entry_type
+FROM indexed_tar_archives AS a
+JOIN indexed_tar_entries AS e USING (archive_id)
+WHERE a.path = 'webdataset.tar'
+ORDER BY e.ordinal;
+```
+
+## Format and consistency limits
+
+- Import requires a seekable, uncompressed TAR with UTF-8 member paths and
+  two terminating zero blocks. GNU long names and local PAX overrides are
+  supported. Sparse files, global PAX headers and gzip archives are unsupported.
+- Keep indexed objects immutable. The reader uses conditional requests when
+  the backend supports If-Match and an ETag is available. Otherwise it checks
+  size and available identity metadata before fetching ranges. This cannot
+  detect every same-size rewrite or prevent an overwrite during a read.
+- If an archive changes, rebuild its index in a fresh database or import
+  the replacement under a new object path.
+
+[MIT license](LICENSE)
