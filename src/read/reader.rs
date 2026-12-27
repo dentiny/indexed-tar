@@ -7,7 +7,7 @@ use opendal::Operator;
 use tokio::task::spawn_blocking;
 
 use super::{RangePlanner, ReadRange, TarIndex};
-use crate::{Archive, Error, Result};
+use crate::{Archive, Error, Result, TarEntry};
 
 /// Reusable limits for a reader's range requests.
 #[derive(Clone, Copy, Debug)]
@@ -76,20 +76,39 @@ impl TarReader {
     /// Return one result per path, in input order. Empty files yield empty bytes.
     /// Unknown archives and non-file members are errors. Links are never followed.
     pub async fn read_many(&self, archive: &str, paths: &[&str]) -> Result<Vec<Option<Bytes>>> {
+        let (archive, entries) = self
+            .lookup(archive, paths, |index, paths| match paths {
+                [path] => Ok(vec![index.get(path)?]),
+                _ => index.get_many(paths),
+            })
+            .await?;
+        self.read_entries(&archive, entries).await
+    }
+
+    pub(super) async fn lookup<T: Send + 'static>(
+        &self,
+        archive: &str,
+        keys: &[&str],
+        query: impl FnOnce(&TarIndex<'_>, &[&str]) -> Result<T> + Send + 'static,
+    ) -> Result<(Archive, T)> {
         let pool = self.pool.clone();
         let name = archive.to_owned();
-        let paths: Vec<_> = paths.iter().map(|p| p.to_string()).collect();
-        let (archive, entries) = spawn_blocking(move || {
+        let keys: Vec<_> = keys.iter().map(|key| key.to_string()).collect();
+        spawn_blocking(move || {
             let conn = pool.get()?;
             let index = TarIndex::open(&conn, &name)?.ok_or(Error::NotIndexed(name))?;
-            let entries = match paths.as_slice() {
-                [path] => vec![index.get(path)?],
-                _ => index.get_many(&paths.iter().map(String::as_str).collect::<Vec<_>>())?,
-            };
-            Ok::<_, Error>((index.archive().clone(), entries))
+            let keys: Vec<_> = keys.iter().map(String::as_str).collect();
+            let result = query(&index, &keys)?;
+            Ok((index.archive, result))
         })
-        .await??;
+        .await?
+    }
 
+    pub(super) async fn read_entries(
+        &self,
+        archive: &Archive,
+        entries: Vec<Option<TarEntry>>,
+    ) -> Result<Vec<Option<Bytes>>> {
         let mut plan = self.config.planner.plan(archive.size, &entries)?.peekable();
         let mut results = Vec::with_capacity(entries.len());
         for entry in entries {
@@ -102,7 +121,7 @@ impl TarReader {
             });
         }
         if plan.peek().is_some() {
-            let etag = self.check_archive(&archive).await?;
+            let etag = self.check_archive(archive).await?;
             // Ordered delivery lets split members append directly, even if later
             // requests finish first.
             let mut reads = stream::iter(plan)
