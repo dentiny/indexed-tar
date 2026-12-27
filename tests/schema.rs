@@ -18,7 +18,6 @@ fn reopen_preserves_duplicate_names_and_archive_order() -> Result<(), Box<dyn st
         )?;
     }
     let mut conn = Connection::open(path)?;
-    schema::check_version(&conn)?;
     schema::initialize(&mut conn)?;
     let mut stmt = conn.prepare(
         "SELECT data_offset FROM indexed_tar_entries
@@ -44,23 +43,9 @@ fn rejects_duplicate_ordinals_and_unknown_archives() -> indexed_tar::Result<()> 
 }
 
 #[test]
-fn readers_and_writers_reject_incompatible_versions() -> indexed_tar::Result<()> {
+fn initialization_can_retry_after_fixing_an_invalid_parent_table() -> indexed_tar::Result<()> {
     let mut conn = Connection::open_in_memory()?;
-    schema::initialize(&mut conn)?;
-    conn.execute_batch("UPDATE indexed_tar_meta SET version = 999")?;
-    for result in [schema::initialize(&mut conn), schema::check_version(&conn)] {
-        assert!(matches!(
-            result,
-            Err(Error::SchemaVersion { found: 999, .. })
-        ));
-    }
-    Ok(())
-}
-
-#[test]
-fn failed_initialization_rolls_back_all_new_tables() -> indexed_tar::Result<()> {
-    let mut conn = Connection::open_in_memory()?;
-    conn.execute_batch("CREATE TABLE indexed_tar_entries (other INT)")?;
+    conn.execute_batch("CREATE TABLE indexed_tar_archives (other INT)")?;
     assert!(schema::initialize(&mut conn).is_err());
     let tables: i64 = conn.query_row(
         "SELECT count(*) FROM information_schema.tables WHERE table_schema = 'main'",
@@ -68,7 +53,7 @@ fn failed_initialization_rolls_back_all_new_tables() -> indexed_tar::Result<()> 
         |row| row.get(0),
     )?;
     assert_eq!(tables, 1);
-    conn.execute_batch("DROP TABLE indexed_tar_entries")?;
+    conn.execute_batch("DROP TABLE indexed_tar_archives")?;
     schema::initialize(&mut conn)
 }
 

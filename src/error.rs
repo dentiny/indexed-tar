@@ -8,9 +8,6 @@ pub enum Error {
     #[error("DuckDB query error: {0}")]
     Database(#[from] duckdb_session_wrapper::duckdb::Error),
 
-    #[error("unsupported TAR index schema version {found}, expected {expected}")]
-    SchemaVersion { expected: u32, found: u32 },
-
     #[error("TAR payload at offset {offset} with size {size} exceeds archive size {archive_size}")]
     InvalidRange {
         offset: u64,
