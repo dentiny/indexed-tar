@@ -5,7 +5,7 @@ use duckdb_session_wrapper::{ConnectionPool, DatabaseTarget, ManagedConnection};
 use indexed_tar::{
     Database,
     import::{ImportMode, TarImporter},
-    read::{RangePlanner, ReaderConfig, TarIndex, TarReader},
+    read::{RangePlanner, ReadRequest, ReaderConfig, SampleRequest, TarIndex, TarReader},
 };
 use opendal::{
     Operator,
@@ -158,10 +158,22 @@ async fn shared_index_keeps_archives_separate() -> indexed_tar::Result<()> {
     let reader = TarReader::new(op, db);
     let files = reader
         .read_many_from_archives(&[
-            (a, "001.txt"),
-            (b, "a"),
-            (a, "a"),
-            ("./train/shard.tar", "001.txt"),
+            ReadRequest {
+                archive: a,
+                path: "001.txt",
+            },
+            ReadRequest {
+                archive: b,
+                path: "a",
+            },
+            ReadRequest {
+                archive: a,
+                path: "a",
+            },
+            ReadRequest {
+                archive: "./train/shard.tar",
+                path: "001.txt",
+            },
         ])
         .await?;
     assert_eq!(
@@ -174,7 +186,16 @@ async fn shared_index_keeps_archives_separate() -> indexed_tar::Result<()> {
         ]
     );
     let samples = reader
-        .read_samples_from_archives(&[(b, "001"), (a, "001")])
+        .read_samples_from_archives(&[
+            SampleRequest {
+                archive: b,
+                key: "001",
+            },
+            SampleRequest {
+                archive: a,
+                key: "001",
+            },
+        ])
         .await?;
     assert!(samples[0].is_none());
     assert_eq!(samples[1].as_ref().unwrap().fields["txt"], "other");

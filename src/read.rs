@@ -4,8 +4,8 @@ mod planner;
 mod reader;
 mod sample;
 pub use planner::{RangePlanner, ReadRange, ReadSlice};
-pub use reader::{ReaderConfig, TarReader};
-pub use sample::Sample;
+pub use reader::{ReadRequest, ReaderConfig, TarReader};
+pub use sample::{Sample, SampleRequest};
 
 use duckdb_session_wrapper::duckdb::{
     self, Connection, OptionalExt, Row, ToSql, params, params_from_iter,

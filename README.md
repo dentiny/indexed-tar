@@ -84,16 +84,18 @@ same member name or sample key. Discover matching archives from DuckDB alone
 and specify the archive for each read.
 
 ```rust
+use indexed_tar::read::{ReadRequest, SampleRequest};
+
 let all = conn.list_archives("").await?;
 let train = conn.list_archives("train/").await?;
 let matches = conn.archives_for_member("001.txt").await?;
 let files = reader.read_many_from_archives(&[
-    ("train/a.tar", "001.txt"),
-    ("train/b.tar", "001.txt"),
+    ReadRequest { archive: "train/a.tar", path: "001.txt" },
+    ReadRequest { archive: "train/b.tar", path: "001.txt" },
 ]).await?;
 let samples = reader.read_samples_from_archives(&[
-    ("train/b.tar", "001"),
-    ("train/a.tar", "001"),
+    SampleRequest { archive: "train/b.tar", key: "001" },
+    SampleRequest { archive: "train/a.tar", key: "001" },
 ]).await?;
 ```
 

@@ -8,6 +8,15 @@ use duckdb_session_wrapper::duckdb::{ToSql, params_from_iter};
 use super::{IndexQuery, TarReader, entry};
 use crate::{Result, TarEntry};
 
+/// A WebDataset sample key scoped to one TAR archive.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SampleRequest<'a> {
+    /// Operator-relative TAR path.
+    pub archive: &'a str,
+    /// Exact WebDataset sample key within the archive.
+    pub key: &'a str,
+}
+
 /// A WebDataset sample with ASCII-lowercased field names and undecoded payloads.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Sample {
@@ -23,14 +32,15 @@ impl TarReader {
         self.samples(archive, keys, None).await
     }
 
-    /// Read (archive path, sample key) pairs without mixing fields across archives.
+    /// Read samples in request order without mixing fields across archives.
     pub async fn read_samples_from_archives(
         &self,
-        requests: &[(&str, &str)],
+        requests: &[SampleRequest<'_>],
     ) -> Result<Vec<Option<Sample>>> {
-        self.by_archive(requests, async |archive, keys| {
-            self.read_samples(archive, keys).await
-        })
+        self.by_archive(
+            requests.iter().map(|r| (r.archive, r.key)),
+            async |archive, keys| self.read_samples(archive, keys).await,
+        )
         .await
     }
 
