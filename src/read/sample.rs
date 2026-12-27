@@ -41,19 +41,14 @@ impl TarReader {
         keys: &[&str],
         fields: Option<HashSet<String>>,
     ) -> Result<Vec<Option<Sample>>> {
-        let (archive, plan) = self
-            .lookup(archive, keys, move |index, keys| {
-                index.sample_plan(keys, fields.as_ref())
-            })
-            .await?;
-        let data = self.read_entries(&archive, plan.entries).await?;
+        let batch = self.sample_data(archive, keys, fields).await?;
         Ok(keys
             .iter()
             .map(|&key| {
-                let slots = plan.slots.get(key)?;
+                let slots = batch.slots.get(key)?;
                 let fields = slots
                     .iter()
-                    .filter_map(|(field, &slot)| Some((field.clone(), data[slot].clone()?)))
+                    .filter_map(|(field, &slot)| Some((field.clone(), batch.data[slot].clone()?)))
                     .collect();
                 Some(Sample {
                     key: key.to_owned(),
@@ -62,6 +57,29 @@ impl TarReader {
             })
             .collect())
     }
+
+    pub(super) async fn sample_data(
+        &self,
+        archive: &str,
+        keys: &[&str],
+        fields: Option<HashSet<String>>,
+    ) -> Result<SampleData> {
+        let (archive, plan) = self
+            .lookup(archive, keys, move |index, keys| {
+                index.sample_plan(keys, fields.as_ref())
+            })
+            .await?;
+        let data = self.read_entries(&archive, plan.entries).await?;
+        Ok(SampleData {
+            slots: plan.slots,
+            data,
+        })
+    }
+}
+
+pub(super) struct SampleData {
+    pub slots: HashMap<String, BTreeMap<String, usize>>,
+    pub data: Vec<Option<Bytes>>,
 }
 
 #[derive(Default)]

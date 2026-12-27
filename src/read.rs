@@ -1,5 +1,6 @@
 //! Look up indexed members and read their byte ranges through OpenDAL.
 
+mod arrow;
 mod planner;
 mod reader;
 mod sample;
@@ -88,6 +89,11 @@ impl<'a> TarIndex<'a> {
         Ok(rows.collect::<duckdb::Result<_>>()?)
     }
 
+    const LIST_SQL: &'static str =
+        "SELECT ordinal, path, header_offset, data_offset, size, entry_type
+        FROM indexed_tar_entries WHERE archive_id = ? AND starts_with(path, ?)
+        ORDER BY ordinal";
+
     /// List all members in archive order, including duplicate names.
     pub fn list(&self) -> Result<Vec<TarEntry>> {
         self.list_prefix("")
@@ -95,11 +101,7 @@ impl<'a> TarIndex<'a> {
 
     /// List all members with a literal, case-sensitive path prefix in archive order.
     pub fn list_prefix(&self, prefix: &str) -> Result<Vec<TarEntry>> {
-        let mut stmt = self.conn.prepare(
-            "SELECT ordinal, path, header_offset, data_offset, size, entry_type
-             FROM indexed_tar_entries WHERE archive_id = ? AND starts_with(path, ?)
-             ORDER BY ordinal",
-        )?;
+        let mut stmt = self.conn.prepare(Self::LIST_SQL)?;
         let rows = stmt.query_map(params![self.archive.archive_id, prefix], |row| {
             entry(row, row.get(0)?)
         })?;

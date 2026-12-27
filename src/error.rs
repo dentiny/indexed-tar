@@ -24,7 +24,10 @@ pub enum Error {
     #[error("archive size mismatch: expected {expected} bytes, got {actual}")]
     ArchiveSize { expected: u64, actual: u64 },
 
-    #[error("failed to build TAR metadata batch: {0}")]
+    #[error("empty, duplicate or reserved Arrow field name: {0:?}")]
+    InvalidField(String),
+
+    #[error("failed to build Arrow batch: {0}")]
     Arrow(#[from] duckdb_session_wrapper::duckdb::arrow::error::ArrowError),
 
     #[error("TAR scan failed: {0}")]
