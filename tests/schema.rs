@@ -1,27 +1,37 @@
+use std::io::Cursor;
+
 use duckdb_session_wrapper::duckdb::Connection;
-use indexed_tar::{TarEntry, schema};
+use indexed_tar::{Archive, TarEntry, import::write_index, schema};
 
 #[test]
 fn reopen_preserves_duplicate_names_in_archive_order() -> Result<(), Box<dyn std::error::Error>> {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("indexed_tar.duckdb");
     {
-        let conn = Connection::open(&path)?;
+        let mut conn = Connection::open(&path)?;
         conn.execute_batch("LOAD duck_schema")?;
         schema::initialize(&conn)?;
-        conn.execute_batch(
-            "INSERT INTO indexed_tar_archives VALUES (1, 'a.tar', 4096, NULL, NULL);
-             INSERT INTO indexed_tar_entries VALUES
-             (1, 1, 'a.jpg', 1024, 1536, 5, 48),
-             (1, 0, 'a.jpg', 0, 512, 2, 48);",
-        )?;
+        let tar = include_bytes!("../testdata/sample.tar");
+        let archive = Archive {
+            archive_id: 1,
+            path: "sample.tar".into(),
+            size: tar.len() as u64,
+            etag: None,
+            last_modified_us: None,
+        };
+        // A late failure must leave the same ID and path available for retry.
+        let mut damaged = tar.to_vec();
+        *damaged.last_mut().unwrap() = 1;
+        assert!(write_index(&mut conn, &archive, Cursor::new(damaged)).is_err());
+        assert_eq!(write_index(&mut conn, &archive, Cursor::new(tar))?, 3);
     }
     let conn = Connection::open(path)?;
-    let mut stmt = conn.prepare("SELECT data_offset FROM indexed_tar_entries ORDER BY ordinal")?;
+    let mut stmt = conn
+        .prepare("SELECT data_offset FROM indexed_tar_entries WHERE path = 'a' ORDER BY ordinal")?;
     let offsets = stmt
         .query_map([], |row| row.get::<_, u64>(0))?
         .collect::<Result<Vec<_>, _>>()?;
-    assert_eq!(offsets, [512, 1536]);
+    assert_eq!(offsets, [512, 4096]);
     Ok(())
 }
 

@@ -1,5 +1,8 @@
 //! Scan TAR archives and store member metadata in DuckDB.
 
+mod writer;
+pub use writer::write_index;
+
 use std::io::{ErrorKind, Read, Seek, SeekFrom};
 
 use crate::{Error, Result, TarEntry};
@@ -14,9 +17,17 @@ use crate::{Error, Result, TarEntry};
 /// index rows only after the entire scan succeeds.
 pub fn scan<R: Read + Seek>(
     mut reader: R,
-    mut visit: impl FnMut(TarEntry) -> Result<()>,
+    visit: impl FnMut(TarEntry) -> Result<()>,
 ) -> Result<u64> {
     let size = reader.seek(SeekFrom::End(0))?;
+    scan_with_size(reader, size, visit)
+}
+
+fn scan_with_size(
+    mut reader: impl Read + Seek,
+    size: u64,
+    mut visit: impl FnMut(TarEntry) -> Result<()>,
+) -> Result<u64> {
     reader.rewind()?;
     let mut archive = tar::Archive::new(reader);
     let mut count = 0;
