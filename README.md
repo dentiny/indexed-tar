@@ -75,7 +75,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 Run with the repository's `testdata/` in the working directory. The first
 run creates `index.duckdb`. Subsequent runs check the object for changes. For a
 read-only application, open the existing database and construct `TarReader`
-directly after applying any pending migrations. Only initialization and migration need `duck_schema`.
+directly. Only import needs `duck_schema`.
 
 ### Multiple TARs in one database
 
@@ -228,14 +228,9 @@ retained idle connections independently of range concurrency.
 
 [Archive rows](migrations/archives/001_up.sql) store the unique object path,
 size, ETag and modification time in UTC microseconds when available.
-[Entry rows](migrations/entries/002_up.sql) use `(tarball_path, ordinal)` as
+[Entry rows](migrations/entries/001_up.sql) use `(tarball_path, ordinal)` as
 their primary key. The operator-relative `tarball_path` references
 `indexed_tar_archives.path`. The member name in `path` may repeat within a TAR.
-
-For an existing index, run `indexed_tar::schema::initialize(&conn).await?`
-once before opening read-only clients. `TarImporter::new` also runs this migration.
-It rebuilds the entries table from the existing index without accessing TARs.
-Allow disk space for a second copy of the entries during migration.
 
 ```sql
 SELECT tarball_path, ordinal, path, header_offset, data_offset, size, entry_type

@@ -1,7 +1,7 @@
 mod common;
 use std::io::Cursor;
 
-use duckdb_session_wrapper::{DatabaseTarget, ManagedConnection};
+use duckdb_session_wrapper::DatabaseTarget;
 use indexed_tar::{Archive, Database, TarEntry, import::write_index, read::TarIndex, schema};
 
 #[tokio::test]
@@ -31,14 +31,7 @@ async fn reopen_preserves_duplicate_names_in_archive_order()
         assert_eq!(write_index(&conn, &archive, Cursor::new(tar)).await?, 3);
         conn.close().await?;
     }
-    // Reopen a populated v1 index and migrate it without rescanning the TAR.
-    let conn = tokio::task::spawn_blocking(move || -> indexed_tar::Result<_> {
-        let conn = ManagedConnection::open_local(path, &common::options())?;
-        conn.execute_batch("CALL duck_schema_rollback('indexed_tar_entries')")?;
-        Ok(Database::from(conn))
-    })
-    .await??;
-    schema::initialize(&conn).await?;
+    let conn = Database::open(DatabaseTarget::Local(path), Default::default()).await?;
     let index = TarIndex::open(&conn, "./sample.tar").await?.unwrap();
     let entries = index.list().await?;
     assert_eq!(entries.len(), 3);
