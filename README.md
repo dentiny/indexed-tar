@@ -77,6 +77,34 @@ run creates `index.duckdb`. Subsequent runs check the object for changes. For a
 read-only application, open the existing database and construct `TarReader`
 directly. Only import needs `duck_schema`.
 
+### Multiple TARs in one database
+
+Archive paths are relative to one OpenDAL root. Two shards can contain the
+same member name or sample key. Discover matching archives from DuckDB alone
+and specify the archive for each read.
+
+```rust
+use indexed_tar::read::{ReadRequest, SampleRequest};
+
+let all = conn.list_archives("").await?;
+let train = conn.list_archives("train/").await?;
+let matches = conn.archives_for_member("001.txt").await?;
+let files = reader.read_many_from_archives(&[
+    ReadRequest { archive: "train/a.tar", path: "001.txt" },
+    ReadRequest { archive: "train/b.tar", path: "001.txt" },
+]).await?;
+let samples = reader.read_samples_from_archives(&[
+    SampleRequest { archive: "train/b.tar", key: "001" },
+    SampleRequest { archive: "train/a.tar", key: "001" },
+]).await?;
+```
+
+Discovery returns each matching archive once in path order. Batch reads
+preserve request order, duplicates and misses. They group requests by archive
+and process one archive at a time, so range merging, sample grouping and
+object checks stay local to each TAR. Each group uses its own index snapshot.
+An unknown archive fails the batch.
+
 ### Resume or refresh an import
 
 ```rust
@@ -86,7 +114,9 @@ println!("{} written, {} skipped", summary.written, summary.skipped);
 
 `import_prefix` recursively lists objects ending in `.tar`. Use `""` for the
 whole root or `"train/shard-"` to match a filename prefix within a directory.
-Deleted objects leave their index rows intact. Use one writer per database.
+Deleted objects leave their index rows intact. Pass clones of one `Database`
+to all writers so they share the lock covering ID allocation through commit.
+Independently opened handles and separate pool conversions do not share this lock.
 
 | ImportMode | Behavior for an indexed path |
 | --- | --- |

@@ -1,4 +1,4 @@
-use std::{num::NonZeroUsize, sync::Arc};
+use std::{collections::BTreeMap, num::NonZeroUsize, sync::Arc};
 
 use bytes::{Bytes, BytesMut};
 use duckdb_session_wrapper::ConnectionPool;
@@ -7,6 +7,15 @@ use opendal::Operator;
 
 use super::{IndexQuery, RangePlanner, ReadRange};
 use crate::{Archive, Database, Error, Result, TarEntry};
+
+/// A member path scoped to one TAR archive.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ReadRequest<'a> {
+    /// Operator-relative TAR path.
+    pub archive: &'a str,
+    /// Exact member path within the archive.
+    pub path: &'a str,
+}
 
 /// Reusable limits for a reader's range requests.
 #[derive(Clone, Copy, Debug)]
@@ -82,6 +91,45 @@ impl TarReader {
             })
             .await?;
         self.read_entries(&archive, entries).await
+    }
+
+    /// Read members across archives in request order.
+    /// Each archive has its own range plan and object identity check.
+    pub async fn read_many_from_archives(
+        &self,
+        requests: &[ReadRequest<'_>],
+    ) -> Result<Vec<Option<Bytes>>> {
+        self.by_archive(
+            requests.iter().map(|r| (r.archive, r.path)),
+            async |archive, paths| self.read_many(archive, paths).await,
+        )
+        .await
+    }
+
+    pub(super) async fn by_archive<'a, T>(
+        &self,
+        requests: impl ExactSizeIterator<Item = (&'a str, &'a str)>,
+        read: impl AsyncFn(&str, &[&str]) -> Result<Vec<Option<T>>>,
+    ) -> Result<Vec<Option<T>>> {
+        let mut groups = BTreeMap::new();
+        let count = requests.len();
+        for (slot, (archive, key)) in requests.enumerate() {
+            let path = opendal::raw::normalize_path(archive);
+            let (slots, keys) = groups
+                .entry(path)
+                .or_insert_with(|| (Vec::new(), Vec::new()));
+            slots.push(slot);
+            keys.push(key);
+        }
+        // Reuse the full configured range budget for one object at a time.
+        let mut out: Vec<_> = (0..count).map(|_| None).collect();
+        for (path, (slots, keys)) in groups {
+            let values = read(&path, &keys).await?;
+            for (slot, value) in slots.into_iter().zip(values) {
+                out[slot] = value;
+            }
+        }
+        Ok(out)
     }
 
     pub(super) async fn lookup<T: Send + 'static>(
