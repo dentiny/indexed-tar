@@ -9,13 +9,30 @@ use tokio::task::spawn_blocking;
 use super::{RangePlanner, ReadRange, TarIndex};
 use crate::{Archive, Error, Result};
 
+/// Reusable limits for a reader's range requests.
+#[derive(Clone, Copy, Debug)]
+pub struct ReaderConfig {
+    /// Maximum in-flight range requests per call. Defaults to eight.
+    pub concurrency: NonZeroUsize,
+    /// Controls range merging and splitting.
+    pub planner: RangePlanner,
+}
+
+impl Default for ReaderConfig {
+    fn default() -> Self {
+        Self {
+            concurrency: NonZeroUsize::new(8).unwrap(),
+            planner: RangePlanner::default(),
+        }
+    }
+}
+
 /// Reads indexed files from the same OpenDAL root used for import.
 #[derive(Clone)]
 pub struct TarReader {
     operator: Operator,
     pool: Arc<ConnectionPool>,
-    planner: RangePlanner,
-    concurrency: NonZeroUsize,
+    config: ReaderConfig,
 }
 
 impl TarReader {
@@ -24,20 +41,25 @@ impl TarReader {
         Self {
             operator,
             pool: Arc::new(ConnectionPool::new(conn)),
-            planner: RangePlanner::default(),
-            concurrency: NonZeroUsize::new(8).unwrap(),
+            config: ReaderConfig::default(),
         }
+    }
+
+    /// Replace all read limits with the supplied configuration.
+    pub fn with_config(mut self, config: ReaderConfig) -> Self {
+        self.config = config;
+        self
     }
 
     /// Override range merging and splitting limits.
     pub fn with_planner(mut self, planner: RangePlanner) -> Self {
-        self.planner = planner;
+        self.config.planner = planner;
         self
     }
 
     /// Set the maximum number of in-flight range requests per call.
     pub fn with_concurrency(mut self, concurrency: NonZeroUsize) -> Self {
-        self.concurrency = concurrency;
+        self.config.concurrency = concurrency;
         self
     }
 
@@ -63,7 +85,7 @@ impl TarReader {
         })
         .await??;
 
-        let mut plan = self.planner.plan(archive.size, &entries)?.peekable();
+        let mut plan = self.config.planner.plan(archive.size, &entries)?.peekable();
         let mut results = Vec::with_capacity(entries.len());
         for entry in entries {
             results.push(match entry {
@@ -80,7 +102,7 @@ impl TarReader {
             // requests finish first.
             let mut reads = stream::iter(plan)
                 .map(|range| self.fetch(&archive.path, etag, range))
-                .buffered(self.concurrency.get());
+                .buffered(self.config.concurrency.get());
             while let Some((range, bytes)) = reads.try_next().await? {
                 for slice in range.slices {
                     if let Some(payload) = &mut results[slice.request_index] {

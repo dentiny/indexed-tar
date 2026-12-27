@@ -1,7 +1,7 @@
 use duckdb_session_wrapper::ManagedConnection;
 use indexed_tar::{
     import::TarImporter,
-    read::{RangePlanner, TarIndex, TarReader},
+    read::{RangePlanner, ReaderConfig, TarIndex, TarReader},
 };
 use opendal::{
     Operator,
@@ -38,9 +38,12 @@ async fn check_import(op: Operator) -> indexed_tar::Result<()> {
     assert!(TarIndex::open(&conn, "missing.tar")?.is_none());
     let reader = TarReader::new(op.clone(), conn);
     assert_eq!(reader.read("a.tar", "a").await?.unwrap(), "last");
-    let reader = reader.with_planner(RangePlanner {
-        max_range_bytes: 2.try_into().unwrap(),
-        ..Default::default()
+    let reader = reader.with_config(ReaderConfig {
+        concurrency: std::num::NonZeroUsize::MIN,
+        planner: RangePlanner {
+            max_range_bytes: 2.try_into().unwrap(),
+            ..Default::default()
+        },
     });
     let data = reader
         .read_many("b.tar", &["a", "missing", &"a".repeat(150), "a"])

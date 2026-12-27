@@ -3,7 +3,7 @@
 mod planner;
 mod reader;
 pub use planner::{RangePlanner, ReadRange, ReadSlice};
-pub use reader::TarReader;
+pub use reader::{ReaderConfig, TarReader};
 
 use duckdb_session_wrapper::duckdb::{
     self, Connection, OptionalExt, Row, ToSql, params, params_from_iter,
