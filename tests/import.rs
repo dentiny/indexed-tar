@@ -1,4 +1,6 @@
-use duckdb_session_wrapper::ManagedConnection;
+use std::sync::Arc;
+
+use duckdb_session_wrapper::{ConnectionPool, ManagedConnection};
 use indexed_tar::{
     import::TarImporter,
     read::{RangePlanner, ReaderConfig, TarIndex, TarReader},
@@ -36,16 +38,17 @@ async fn check_import(op: Operator) -> indexed_tar::Result<()> {
         assert_eq!(index.list()?.len(), 3);
     }
     assert!(TarIndex::open(&conn, "missing.tar")?.is_none());
-    let reader = TarReader::new(op.clone(), conn);
+    let pool = Arc::new(ConnectionPool::with_max_idle(conn, 1));
+    let reader = TarReader::from_pool(op.clone(), pool.clone());
     assert_eq!(reader.read("a.tar", "a").await?.unwrap(), "last");
-    let reader = reader.with_config(ReaderConfig {
+    let split_reader = TarReader::from_pool(op.clone(), pool).with_config(ReaderConfig {
         concurrency: std::num::NonZeroUsize::MIN,
         planner: RangePlanner {
             max_range_bytes: 2.try_into().unwrap(),
             ..Default::default()
         },
     });
-    let data = reader
+    let data = split_reader
         .read_many("b.tar", &["a", "missing", &"a".repeat(150), "a"])
         .await?;
     assert_eq!(

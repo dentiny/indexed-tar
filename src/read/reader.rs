@@ -36,11 +36,16 @@ pub struct TarReader {
 }
 
 impl TarReader {
-    /// Use the default range planner and up to eight concurrent reads per call.
+    /// Create a reader with a new DuckDB connection pool and default read limits.
     pub fn new(operator: Operator, conn: ManagedConnection) -> Self {
+        Self::from_pool(operator, Arc::new(ConnectionPool::new(conn)))
+    }
+
+    /// Share an existing DuckDB pool while keeping read limits local to this reader.
+    pub fn from_pool(operator: Operator, pool: Arc<ConnectionPool>) -> Self {
         Self {
             operator,
-            pool: Arc::new(ConnectionPool::new(conn)),
+            pool,
             config: ReaderConfig::default(),
         }
     }
