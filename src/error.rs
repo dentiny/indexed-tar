@@ -5,8 +5,21 @@ pub enum Error {
     #[error("storage operation failed: {0}")]
     Storage(#[from] opendal::Error),
 
-    #[error("import worker failed: {0}")]
+    #[error("blocking worker failed: {0}")]
     Worker(#[from] tokio::task::JoinError),
+
+    #[error("archive is not indexed: {0}")]
+    NotIndexed(String),
+
+    #[error("archive changed since import: {0}")]
+    StaleIndex(String),
+
+    #[error("expected {expected} bytes at offset {offset}, received {actual}")]
+    RangeLength {
+        offset: u64,
+        expected: u64,
+        actual: u64,
+    },
 
     #[error("archive size mismatch: expected {expected} bytes, got {actual}")]
     ArchiveSize { expected: u64, actual: u64 },
