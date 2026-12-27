@@ -28,3 +28,7 @@ tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 
 [lints.rust]
 unsafe_code = "forbid"
+
+[[example]]
+name = "object_store"
+required-features = ["s3"]
