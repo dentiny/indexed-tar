@@ -1,7 +1,7 @@
 use std::io::Cursor;
 
 use duckdb_session_wrapper::duckdb::Connection;
-use indexed_tar::{Archive, TarEntry, import::write_index, schema};
+use indexed_tar::{Archive, TarEntry, import::write_index, read::TarIndex, schema};
 
 #[test]
 fn reopen_preserves_duplicate_names_in_archive_order() -> Result<(), Box<dyn std::error::Error>> {
@@ -26,12 +26,22 @@ fn reopen_preserves_duplicate_names_in_archive_order() -> Result<(), Box<dyn std
         assert_eq!(write_index(&mut conn, &archive, Cursor::new(tar))?, 3);
     }
     let conn = Connection::open(path)?;
-    let mut stmt = conn
-        .prepare("SELECT data_offset FROM indexed_tar_entries WHERE path = 'a' ORDER BY ordinal")?;
-    let offsets = stmt
-        .query_map([], |row| row.get::<_, u64>(0))?
-        .collect::<Result<Vec<_>, _>>()?;
-    assert_eq!(offsets, [512, 4096]);
+    let index = TarIndex::open(&conn, "./sample.tar")?.unwrap();
+    let entries = index.list()?;
+    assert_eq!(entries.len(), 3);
+    assert_eq!(index.list_prefix("aa")?, entries[1..2]);
+    let last = index.get("a")?.unwrap();
+    assert_eq!(last.data_offset, 4096);
+    assert_eq!(last, entries[2]);
+    assert_eq!(
+        index.get_many(&["a", "missing", &entries[1].path, "a"])?,
+        [
+            Some(last.clone()),
+            None,
+            Some(entries[1].clone()),
+            Some(last)
+        ]
+    );
     Ok(())
 }
 

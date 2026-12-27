@@ -1,5 +1,5 @@
 use duckdb_session_wrapper::ManagedConnection;
-use indexed_tar::import::TarImporter;
+use indexed_tar::{import::TarImporter, read::TarIndex};
 use opendal::{
     Operator,
     services::{Fs, Memory},
@@ -27,12 +27,11 @@ async fn check_import(op: Operator) -> indexed_tar::Result<()> {
     let importer = TarImporter::new(op, conn.try_clone()?).await?;
     assert_eq!(importer.import_many(&["a.tar", "b.tar"]).await?, [3, 3]);
     assert!(importer.import("./a.tar").await.is_err());
-    let counts = conn
-        .prepare(
-            "SELECT count(*) FROM indexed_tar_entries GROUP BY archive_id ORDER BY archive_id",
-        )?
-        .query_map([], |row| row.get::<_, i64>(0))?
-        .collect::<Result<Vec<_>, _>>()?;
-    assert_eq!(counts, [3, 3]);
+    for path in ["a.tar", "b.tar"] {
+        let index = TarIndex::open(&conn, path)?.unwrap();
+        assert_eq!(index.archive().path, path);
+        assert_eq!(index.list()?.len(), 3);
+    }
+    assert!(TarIndex::open(&conn, "missing.tar")?.is_none());
     Ok(())
 }
