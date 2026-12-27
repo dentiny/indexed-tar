@@ -2,6 +2,12 @@
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum Error {
+    #[error("storage operation failed: {0}")]
+    Storage(#[from] opendal::Error),
+
+    #[error("import worker failed: {0}")]
+    Worker(#[from] tokio::task::JoinError),
+
     #[error("archive size mismatch: expected {expected} bytes, got {actual}")]
     ArchiveSize { expected: u64, actual: u64 },
 
